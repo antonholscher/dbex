@@ -1,8 +1,9 @@
 # dbex
 
 A fast, keyboard-driven terminal UI for exploring databases. Point it at a
-connection string, fuzzy-find a table with `ctrl+p`, and browse, filter and
-sort its rows. Use `ctrl+t` to open more tables in tabs.
+connection string, fuzzy-find a table with `ctrl+p`, and browse, search,
+filter and sort its rows. Use `ctrl+t` to open more tables in tabs, and
+`ctrl+e` to write any query (joins, CTEs, aggregates) and browse its result.
 
 ![finder](docs/finder.png)
 
@@ -54,27 +55,40 @@ array columns and a materialized view.
 | Key | What it does |
 | --- | --- |
 | `ctrl+p` | Fuzzy-find a table. The preview pane shows its columns. |
-| `/` | Filter the open table: type the `WHERE` clause and press enter |
+| `/` | Quick search: find a value in any column, no SQL needed |
+| `ctrl+g` | Filter with a `WHERE` clause |
+| `ctrl+e` | SQL editor: run any query and browse the result |
 | `esc` | Go back one step (close a prompt, undo a filter, leave a row, close an empty tab) |
 | `ctrl+t` | Open a new tab (the table finder opens right away) |
-| `:` | Run any SQL statement |
+| `ctrl+1` … `ctrl+9` | Jump to a tab |
 
-Every action that changes what you're looking at (opening a table, filtering,
-opening a row) goes onto the tab's history stack, so `esc` always takes you
-back exactly one step.
+Every action that changes what you're looking at (opening a table, searching,
+filtering, opening a row) goes onto the tab's history stack, so `esc` always
+takes you back exactly one step.
 
 ![table](docs/table.png)
 
+### Quick search
+
+Press `/` and type. Matches in the visible rows are highlighted as you type.
+Press enter to search the **whole table**: dbex finds every row where any
+column contains the text (case-insensitive) and opens those rows with the
+matches highlighted. Use `n` / `N` to jump between matching cells and `esc` to
+go back.
+
+![search](docs/search.png)
+
 ### Filtering
 
-Press `/` on a table and type the condition. The rest of the query is shown as
+Press `ctrl+g` on a table and type the condition. The rest of the query is shown as
 context:
 
 ![filter](docs/filter.png)
 
 Press enter to run it. The filtered result opens on top of the full table, so
-`esc` brings you back. Pressing `/` again pre-fills the current clause so you
-can refine it. If the clause is invalid, the database error appears and the
+`esc` brings you back. Pressing `ctrl+g` again pre-fills the current clause so
+you can refine it. A filter also applies on top of a search, and the other way
+round. If the clause is invalid, the database error appears and the
 prompt stays open so you can fix it. Use `↑`/`↓` in the prompt to step through
 previous clauses.
 
@@ -87,13 +101,28 @@ pretty-printed. Use `←`/`→` to step to the previous or next row.
 
 ![record](docs/record.png)
 
-### Ad-hoc SQL
+### SQL editor
 
-Press `:` to run any statement. A `SELECT` result works just like a table: you
-can filter it with `/`, sort it with `s` and page through it. Other statements
-report how many rows they affected. The table list refreshes after DDL.
+Press `ctrl+e` (or `:`) anywhere to open the SQL editor and write any
+statement: joins, CTEs, aggregates, window functions. `tab` completes
+keywords, table names and columns. It understands aliases, so `o.st` + `tab`
+in `… FROM orders o` gives `o.status`. When there are several candidates,
+pressing `tab` again cycles through them.
+
+![editor](docs/editor.png)
+
+Press `ctrl+r` to run (or just `enter` once the statement ends with `;`). The
+result opens as a regular view in the current tab. You can search it (`/`),
+filter it (`ctrl+g`), sort it (`s`) and page through it, and `esc` returns to
+where you were. On an error, the editor reopens with your query and the
+message. `ctrl+↑`/`ctrl+↓` step through previous queries. `esc` closes the
+editor and keeps your draft for next time. `e` on any table opens its query in
+the editor as a starting point.
 
 ![sql](docs/sql.png)
+
+Statements that don't return rows report how many rows they affected. The
+table list refreshes after DDL.
 
 ## All keys
 
@@ -104,11 +133,11 @@ report how many rows they affected. The table list refreshes after DDL.
 | `ctrl+p` | fuzzy-find a table |
 | `ctrl+t` / `ctrl+w` | new tab / close tab |
 | `tab` / `shift+tab` (or `]` / `[`) | next / previous tab |
-| `alt+1` … `alt+9` | jump to tab |
-| `:` | run SQL |
+| `ctrl+1` … `ctrl+9` | jump to tab (`alt+1` … `alt+9` also works, see below) |
+| `ctrl+e` / `:` | SQL editor |
 | `esc` | back one step |
 | `?` | help |
-| `q` / `ctrl+c` | quit |
+| `q` | quit (asks for confirmation) · `ctrl+c` quits immediately |
 
 **Table view**
 
@@ -118,16 +147,31 @@ report how many rows they affected. The table list refreshes after DDL.
 | `pgup` / `pgdn` (`ctrl+u` / `ctrl+d`) | page up / down |
 | `g` / `G` | first / last row |
 | `0` / `$` | first / last column |
-| `/` | filter with a `WHERE` clause |
+| `/` | quick search in every column |
+| `n` / `N` | next / previous match |
+| `ctrl+g` | filter with a `WHERE` clause |
 | `s` | sort by the current column (asc → desc → off) |
 | `w` | widen the current column to fit its content (toggle) |
 | `enter` | show row details |
 | `y` / `Y` | copy the cell / the row as JSON (via OSC 52) |
-| `e` | edit the current query as SQL |
+| `e` | open the current query in the SQL editor |
 | `r` | refresh |
 
 **Finder**: type to filter, `↑↓` (or `ctrl+j`/`ctrl+k`) to select, `enter` to
 open, `esc` to cancel.
+
+**SQL editor**: `ctrl+r` (or `ctrl+enter`, `f5`) runs. `enter` runs if the
+statement ends with `;` and otherwise inserts a newline. `tab` completes,
+`ctrl+↑`/`ctrl+↓` browse history, `ctrl+l` clears, `esc` closes.
+
+### A note on `ctrl+1` … `ctrl+9`
+
+Most terminals send nothing distinguishable for ctrl+digit by default (for
+example, `ctrl+3` is the same byte as `esc`). dbex turns on the kitty keyboard
+protocol and xterm's `modifyOtherKeys`, so `ctrl+1` … `ctrl+9` work in kitty,
+WezTerm, Ghostty, foot, Alacritty, iTerm2 (with "Report keys using CSI u"
+enabled), Windows Terminal and xterm. Inside tmux, add `set -s extended-keys on`
+to your config. If your terminal can't report them, use `alt+1` … `alt+9`.
 
 ## How it works
 
@@ -135,8 +179,13 @@ open, `esc` to cancel.
   you scroll near the end. A `count(*)` runs in the background for the
   `row n/total` indicator.
 - Ad-hoc `SELECT`s are wrapped as `SELECT * FROM (<your query>) AS dbex_q` so
-  they can be paged, filtered and sorted.
+  they can be paged, searched, filtered and sorted.
+- Quick search compiles to `CAST(col AS TEXT) ILIKE '%term%' OR …` across all
+  columns (`LIKE` on SQLite, `CAST(… AS CHAR) LIKE` on MySQL). Wildcards and
+  quotes in the search term are escaped, so they match literally.
 - Leaving a view (`esc`) cancels any query it still has running.
+- Column metadata for every table is loaded once at startup in a single query.
+  It feeds the finder preview and editor completion.
 - Copying uses the OSC 52 escape sequence. This works in most modern terminals
   (iTerm2, kitty, WezTerm, Alacritty, Windows Terminal, tmux with
   `set-clipboard on`) and also over SSH.
@@ -154,7 +203,7 @@ Layout:
 ```
 cmd/dbex/          entry point
 internal/db/       connection-string detection, dialects, paged queries
-internal/ui/       Bubble Tea model: app (tabs, stack, keys), grid, finder, prompt, views
+internal/ui/       Bubble Tea v2 model: app (tabs, stack, keys), grid, finder, prompt, editor, views
 scripts/seed/      playground data generator (SQLite / Postgres / MySQL)
 scripts/tui.sh     drive dbex in tmux; scripts/ansi2png.js renders captures to PNG
 ```

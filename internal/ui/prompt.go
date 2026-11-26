@@ -11,18 +11,20 @@ import (
 type promptKind int
 
 const (
-	promptWhere promptKind = iota
-	promptSQL
+	promptWhere  promptKind = iota // ctrl+g: WHERE clause
+	promptSearch                   // /: quick search across all columns
 )
 
 // prompt is the single-line input shown at the bottom of the screen for
-// "/" (WHERE clause on the open table) and ":" (free SQL).
+// ctrl+g (WHERE clause on the open view) and / (quick search).
 type prompt struct {
 	kind   promptKind
 	prefix string // e.g. `SELECT * FROM "users" WHERE`
 	input  textinput.Model
-	target *tableView // the view a WHERE prompt filters
+	target *tableView // the view being filtered / searched
 	err    error
+
+	prevHighlight string // grid highlight to restore if a search is cancelled
 
 	history []string
 	histPos int // len(history) means "not browsing"
@@ -30,9 +32,9 @@ type prompt struct {
 }
 
 func newPrompt(kind promptKind, prefix, value string, target *tableView, history []string) *prompt {
-	placeholder := "SELECT …"
-	if kind == promptWhere {
-		placeholder = "e.g. age > 30 AND name LIKE 'A%'"
+	placeholder := "e.g. age > 30 AND name LIKE 'A%'"
+	if kind == promptSearch {
+		placeholder = "type to search every column…"
 	}
 	ti := newInput(placeholder)
 	ti.SetValue(value)
@@ -74,13 +76,14 @@ func (p *prompt) value() string { return strings.TrimSpace(p.input.Value()) }
 
 // render returns one or two lines: the input line and, if present, an error.
 func (p *prompt) render(width int) string {
-	mark := sPromptMark.Render("/ ")
-	if p.kind == promptSQL {
-		mark = sPromptMark.Render(": ")
-	}
+	mark := sPromptMark.Render("› ")
 	pre := ""
 	if p.prefix != "" {
 		pre = highlightSQL(p.prefix) + " "
+	}
+	if p.kind == promptSearch {
+		mark = sPromptMark.Render("/ ")
+		pre = sMuted.Render(p.prefix) + " "
 	}
 	avail := width - ansi.StringWidth(mark) - ansi.StringWidth(pre) - 1
 	if avail < 20 {

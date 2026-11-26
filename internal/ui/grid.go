@@ -29,8 +29,9 @@ type grid struct {
 	cursor, rowOff int // selected row and first visible row
 	col, colOff    int // selected column and first visible column
 
-	sortCol  string
-	sortDesc bool
+	sortCol   string
+	sortDesc  bool
+	highlight string // quick-search term to highlight (case-insensitive)
 	total    int64 // total row count if known (for the gutter width), else 0
 }
 
@@ -344,7 +345,9 @@ func (g *grid) render(width, height int) string {
 				sepSt = sepSt.Background(cCursorRow)
 			}
 			b.WriteString(sepSt.Render("│"))
-			b.WriteString(st.Render(" " + text + " "))
+			b.WriteString(st.Render(" "))
+			b.WriteString(renderMatches(text, g.highlight, st))
+			b.WriteString(st.Render(" "))
 			used += vc.w + 3
 		}
 		if isCur && used < width {
@@ -387,4 +390,76 @@ func clamp(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+// renderMatches renders text with st, emphasising case-insensitive
+// occurrences of term.
+func renderMatches(text, term string, st lipgloss.Style) string {
+	if term == "" {
+		return st.Render(text)
+	}
+	lower, lterm := strings.ToLower(text), strings.ToLower(term)
+	if len(lower) != len(text) || !strings.Contains(lower, lterm) {
+		return st.Render(text)
+	}
+	hl := st.Foreground(cSurface).Background(cMatch).Bold(true)
+	var b strings.Builder
+	for {
+		i := strings.Index(lower, lterm)
+		if i < 0 {
+			b.WriteString(st.Render(text))
+			break
+		}
+		if i > 0 {
+			b.WriteString(st.Render(text[:i]))
+		}
+		b.WriteString(hl.Render(text[i : i+len(lterm)]))
+		text, lower = text[i+len(lterm):], lower[i+len(lterm):]
+		if text == "" {
+			break
+		}
+	}
+	return b.String()
+}
+
+func (g *grid) cellMatches(r, c int) bool {
+	cell := g.rows[r][c]
+	return !cell.Null && strings.Contains(strings.ToLower(cell.Val), strings.ToLower(g.highlight))
+}
+
+// findMatch moves the cursor to the next (dir=1) or previous (dir=-1) cell
+// containing the highlight term, in reading order, wrapping around.
+// It reports whether a match was found and whether the search wrapped.
+func (g *grid) findMatch(dir int) (found, wrapped bool) {
+	if g.highlight == "" || len(g.rows) == 0 || len(g.cols) == 0 {
+		return false, false
+	}
+	n := len(g.rows) * len(g.cols)
+	start := g.cursor*len(g.cols) + g.col
+	for i := 1; i <= n; i++ {
+		idx := ((start+dir*i)%n + n) % n
+		r, c := idx/len(g.cols), idx%len(g.cols)
+		if g.cellMatches(r, c) {
+			wrapped = (dir > 0 && idx <= start) || (dir < 0 && idx >= start)
+			g.cursor, g.col = r, c
+			return true, wrapped
+		}
+	}
+	return false, false
+}
+
+// countMatches counts matching cells among the loaded rows.
+func (g *grid) countMatches() int {
+	if g.highlight == "" {
+		return 0
+	}
+	n := 0
+	for r := range g.rows {
+		for c := range g.cols {
+			if c < len(g.rows[r]) && g.cellMatches(r, c) {
+				n++
+			}
+		}
+	}
+	return n
 }

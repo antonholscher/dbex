@@ -29,6 +29,10 @@ type tableView struct {
 	where    string
 	rawSQL   string
 
+	// Quick search: rows where any of searchCols contains search.
+	search     string
+	searchCols []string
+
 	grid grid
 
 	gen         int // bumped on reload; stale async results are dropped
@@ -51,14 +55,18 @@ type tableView struct {
 }
 
 type promptOrigin struct {
-	kind promptKind
-	text string
+	kind   promptKind
+	editor bool // came from the SQL editor rather than a prompt
+	text   string
 }
 
 func (v *tableView) title() string {
 	name := v.name
 	if !v.hasTable {
 		name = "query"
+	}
+	if v.search != "" {
+		return name + " /" + v.search
 	}
 	if v.where != "" {
 		return name + "*"
@@ -77,12 +85,33 @@ func (v *tableView) from(c *db.Conn) string {
 	return c.Subquery(v.rawSQL)
 }
 
-// query returns the SQL that produces this view's rows (without paging).
-func (v *tableView) query(c *db.Conn) string {
-	if !v.hasTable && (!db.IsSelect(v.rawSQL) || (v.where == "" && v.grid.sortCol == "")) {
+// fullWhere combines the WHERE clause with the quick-search condition.
+func (v *tableView) fullWhere(c *db.Conn) string {
+	if v.search == "" {
+		return v.where
+	}
+	return db.AndWhere(v.where, c.SearchCondition(v.searchCols, v.search))
+}
+
+// execQuery returns the SQL that produces this view's rows (without paging).
+func (v *tableView) execQuery(c *db.Conn) string {
+	if !v.filterable() {
 		return v.rawSQL
 	}
-	return c.SelectQuery(v.from(c), v.where, v.grid.sortCol, v.grid.sortDesc)
+	return c.SelectQuery(v.from(c), v.fullWhere(c), v.grid.sortCol, v.grid.sortDesc)
+}
+
+// displayQuery is the query shown in the status bar. The (long) generated
+// search condition is left out; the search term is shown separately.
+func (v *tableView) displayQuery(c *db.Conn) string {
+	if !v.hasTable && (!v.filterable() || (v.where == "" && v.grid.sortCol == "")) {
+		return v.rawSQL
+	}
+	from := v.from(c)
+	if !v.hasTable {
+		from = "(…)"
+	}
+	return c.SelectQuery(from, v.where, v.grid.sortCol, v.grid.sortDesc)
 }
 
 func (v *tableView) render(width, height int) string {
@@ -114,6 +143,7 @@ type recordView struct {
 	cursor int
 	off    int // first visible line
 	src    *tableView
+	term   string // quick-search term to highlight
 }
 
 func (r *recordView) title() string { return fmt.Sprintf("%s #%d", r.name, r.rowNum) }
@@ -142,7 +172,11 @@ func (r *recordView) layout(width int) ([]string, []int) {
 		} else if cell.Val == "" {
 			val = sMuted.Render("(empty)")
 		} else {
-			val = sText.Render(wrapText(strings.ReplaceAll(prettyJSON(cell.Val), "\t", "    "), valW))
+			wrapped := strings.Split(wrapText(strings.ReplaceAll(prettyJSON(cell.Val), "\t", "    "), valW), "\n")
+			for i, l := range wrapped {
+				wrapped[i] = renderMatches(l, r.term, sText)
+			}
+			val = strings.Join(wrapped, "\n")
 		}
 		valLines := strings.Split(val, "\n")
 		label := ansi.Truncate(c, nameW, "…")
@@ -227,7 +261,7 @@ func (w *welcomeView) render(width, height int) string {
 	keys := [][2]string{
 		{"ctrl+p", "open a table"},
 		{"ctrl+t", "new tab"},
-		{":", "run SQL"},
+		{"ctrl+e", "SQL editor"},
 		{"?", "all keys"},
 		{"q", "quit"},
 	}

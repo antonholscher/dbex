@@ -190,7 +190,7 @@ func TestWhereFilterAndEscBack(t *testing.T) {
 	a := newApp(t)
 	base := openTable(t, a, "orders")
 
-	send(a, key("/"))
+	send(a, key("ctrl+g"))
 	if a.prompt == nil || a.prompt.kind != promptWhere {
 		t.Fatal("where prompt not open")
 	}
@@ -216,8 +216,8 @@ func TestWhereFilterAndEscBack(t *testing.T) {
 		t.Fatalf("stack depth = %d", len(a.cur().stack))
 	}
 
-	// "/" again pre-fills the current clause for refinement.
-	send(a, key("/"))
+	// ctrl+g again pre-fills the current clause for refinement.
+	send(a, key("ctrl+g"))
 	if a.prompt.input.Value() != v.where {
 		t.Fatalf("prompt prefill = %q", a.prompt.input.Value())
 	}
@@ -239,7 +239,7 @@ func TestWhereFilterAndEscBack(t *testing.T) {
 func TestBadWhereReopensPrompt(t *testing.T) {
 	a := newApp(t)
 	base := openTable(t, a, "orders")
-	send(a, key("/"))
+	send(a, key("ctrl+g"))
 	typeText(a, "nope = 1")
 	send(a, key("enter"))
 	if top(a) != base {
@@ -351,30 +351,46 @@ func TestSortPagingAndRecord(t *testing.T) {
 	}
 }
 
-func TestSQLPrompt(t *testing.T) {
+func TestSQLEditor(t *testing.T) {
 	a := newApp(t)
-	send(a, key(":"))
-	typeText(a, "SELECT status, count(*) AS n FROM orders GROUP BY status;")
+	send(a, key("ctrl+e"))
+	if a.editor == nil {
+		t.Fatal("ctrl+e should open the SQL editor")
+	}
+	// Multi-line: enter inserts a newline until the statement ends with ";".
+	typeText(a, "SELECT o.status, count(*) AS n")
 	send(a, key("enter"))
+	if a.editor == nil || !strings.Contains(a.editor.value(), "\n") {
+		t.Fatal("enter without ; should insert a newline")
+	}
+	typeText(a, "FROM orders o JOIN users u ON u.id = o.id % 2 + 1 GROUP BY o.status;")
+	send(a, key("enter"))
+	if a.editor != nil {
+		t.Fatal("enter after ; should run the statement")
+	}
 	v := topTable(t, a)
 	if v.hasTable || len(v.grid.rows) != 3 || len(v.grid.cols) != 2 {
-		t.Fatalf("raw query result: rows=%d cols=%v err=%v", len(v.grid.rows), v.grid.cols, v.err)
+		t.Fatalf("join result: rows=%d cols=%v err=%v", len(v.grid.rows), v.grid.cols, v.err)
 	}
 
 	// Filter and sort the ad-hoc result.
-	send(a, key("/"))
+	send(a, key("ctrl+g"))
 	typeText(a, "n > 333")
 	send(a, key("enter"))
 	f := topTable(t, a)
 	if len(f.grid.rows) != 1 || f.grid.rows[0][0].Val != "shipped" {
 		t.Fatalf("filtered raw rows = %v err=%v", f.grid.rows, f.err)
 	}
-	send(a, key("esc"))
+	send(a, key("esc"), key("esc"))
 
-	// Statements without a result set.
+	// The editor remembers the draft; ctrl+l clears it; ctrl+r runs.
 	send(a, key(":"))
+	if !strings.Contains(a.editor.value(), "GROUP BY o.status") {
+		t.Fatalf("draft not kept: %q", a.editor.value())
+	}
+	send(a, key("ctrl+l"))
 	typeText(a, "CREATE TABLE extra (x INTEGER)")
-	send(a, key("enter"))
+	send(a, key("ctrl+r"))
 	if v := topTable(t, a); !v.noColumns || v.err != nil {
 		t.Fatalf("DDL: noColumns=%v err=%v", v.noColumns, v.err)
 	}
@@ -382,12 +398,184 @@ func TestSQLPrompt(t *testing.T) {
 		t.Fatal("table list should refresh after DDL")
 	}
 
-	// Errors reopen the prompt.
-	send(a, key(":"))
+	// Errors reopen the editor with the text and the error.
+	send(a, key("ctrl+e"), key("ctrl+l"))
 	typeText(a, "SELEC 1")
+	send(a, key("ctrl+r"))
+	if a.editor == nil || a.editor.err == nil || a.editor.value() != "SELEC 1" {
+		t.Fatal("syntax error should reopen the editor")
+	}
+	// History: ctrl+up recalls earlier statements.
+	send(a, key("ctrl+up"))
+	if a.editor.value() != "CREATE TABLE extra (x INTEGER)" {
+		t.Fatalf("history = %q", a.editor.value())
+	}
+	send(a, key("esc"))
+	if a.editor != nil {
+		t.Fatal("esc closes the editor")
+	}
+}
+
+func TestEditorCompletion(t *testing.T) {
+	a := newApp(t)
+	send(a, key("ctrl+e"))
+	e := a.editor
+	typeText(a, "sel")
+	send(a, key("tab"))
+	if e.value() != "select" {
+		t.Fatalf("keyword completion: %q", e.value())
+	}
+	typeText(a, " o.st")
+	send(a, key("tab"))
+	// "o" is not bound to a table yet: nothing to complete.
+	typeText(a, " FROM orders o WHERE o.st")
+	send(a, key("tab"))
+	if !strings.HasSuffix(e.value(), "o.status") {
+		t.Fatalf("alias column completion: %q", e.value())
+	}
+	typeText(a, " AND us")
+	send(a, key("tab"))
+	if len(e.cands) != 2 { // users, using
+		t.Fatalf("candidates = %v", e.cands)
+	}
+	typeText(a, "e")
+	send(a, key("tab"))
+	if !strings.HasSuffix(e.value(), "users") {
+		t.Fatalf("table completion: %q", e.value())
+	}
+	typeText(a, " ORDER BY rev")
+	send(a, key("tab"))
+	if !strings.HasSuffix(e.value(), "ORDER BY rev") {
+		t.Fatalf("no alias yet: %q", e.value())
+	}
+	send(a, key("ctrl+l"))
+	typeText(a, "SELECT sum(total) AS revenue FROM orders ORDER BY rev")
+	send(a, key("tab"))
+	if !strings.HasSuffix(e.value(), "ORDER BY revenue") {
+		t.Fatalf("output alias completion: %q", e.value())
+	}
+	send(a, key("ctrl+l"))
+	typeText(a, " ord")
+	send(a, key("tab"))
+	if !strings.HasSuffix(e.value(), " order") || len(e.cands) < 2 {
+		t.Fatalf("ambiguous completion should extend to the common prefix: %q %v", e.value(), e.cands)
+	}
+	first := e.cands[0]
+	send(a, key("tab"))
+	if !strings.HasSuffix(e.value(), " "+first) {
+		t.Fatalf("second tab should insert the first candidate: %q", e.value())
+	}
+	send(a, key("tab"))
+	if !strings.HasSuffix(e.value(), " "+e.cands[1]) || e.candIdx != 1 {
+		t.Fatalf("third tab should cycle: %q", e.value())
+	}
+}
+
+func TestQuickSearch(t *testing.T) {
+	a := newApp(t)
+	base := openTable(t, a, "orders")
+	send(a, key("/"))
+	if a.prompt == nil || a.prompt.kind != promptSearch {
+		t.Fatal("/ should open quick search")
+	}
+	typeText(a, "SHIPPED")
+	if base.grid.highlight != "SHIPPED" {
+		t.Fatal("typing should highlight matches live")
+	}
+	if !strings.Contains(screen(a), "search orders:") {
+		t.Fatal("search prompt not rendered")
+	}
+	send(a, key("esc"))
+	if base.grid.highlight != "" || top(a) != base {
+		t.Fatal("esc cancels the search and clears the highlight")
+	}
+
+	send(a, key("/"))
+	typeText(a, "SHIPPED")
 	send(a, key("enter"))
-	if a.prompt == nil || a.prompt.err == nil {
-		t.Fatal("syntax error should reopen the prompt")
+	v := topTable(t, a)
+	if v == base || v.search != "SHIPPED" {
+		t.Fatal("enter should push a search result view")
+	}
+	// Searches every row in the table (not just the loaded page), any column.
+	if v.total != 334 && v.totalState == 2 || len(v.grid.rows) != pageSize || !v.hasMore {
+		t.Fatalf("search result: rows=%d total=%d more=%v err=%v", len(v.grid.rows), v.total, v.hasMore, v.err)
+	}
+	if v.totalState != 2 || v.total != 334 {
+		t.Fatalf("count = %d (state %d)", v.total, v.totalState)
+	}
+	if s := screen(a); !strings.Contains(s, `search "SHIPPED"`) || !strings.Contains(s, "orders /SHIPPED") {
+		t.Fatalf("search not shown in status/tab:\n%s", s)
+	}
+	// n / N jump between matching cells.
+	send(a, key("n"))
+	if v.grid.cursor != 0 || v.grid.col != 1 {
+		t.Fatalf("n should jump to the status column: row %d col %d", v.grid.cursor, v.grid.col)
+	}
+	send(a, key("n"))
+	if v.grid.cursor != 1 || v.grid.col != 1 {
+		t.Fatalf("second n: row %d col %d", v.grid.cursor, v.grid.col)
+	}
+	send(a, key("N"))
+	if v.grid.cursor != 0 {
+		t.Fatal("N goes back")
+	}
+
+	// Search results can be filtered further with a WHERE clause, and a
+	// search for something absent shows no rows.
+	send(a, key("ctrl+g"))
+	typeText(a, "id < 10")
+	send(a, key("enter"))
+	if f := topTable(t, a); len(f.grid.rows) != 3 || f.search != "SHIPPED" {
+		t.Fatalf("where on search: %d rows", len(f.grid.rows))
+	}
+	send(a, key("/"), key("ctrl+u"))
+	typeText(a, "zzz-nothing")
+	send(a, key("enter"))
+	if f := topTable(t, a); len(f.grid.rows) != 0 || f.err != nil {
+		t.Fatalf("empty search: %d rows err=%v", len(f.grid.rows), f.err)
+	}
+	send(a, key("esc"), key("esc"), key("esc"))
+	if top(a) != base {
+		t.Fatal("esc steps back through the search views")
+	}
+}
+
+func TestQuitConfirmAndCtrlDigitTabs(t *testing.T) {
+	a := newApp(t)
+	send(a, key("q"))
+	if !a.confirmQuit || !strings.Contains(screen(a), "Quit dbex?") {
+		t.Fatal("q should ask for confirmation")
+	}
+	send(a, key("n"))
+	if a.confirmQuit {
+		t.Fatal("n cancels")
+	}
+	send(a, key("q"))
+	_, cmd := a.Update(key("y"))
+	if cmd == nil {
+		t.Fatal("y should quit")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("y should return tea.Quit")
+	}
+
+	a = newApp(t)
+	openTable(t, a, "orders")
+	send(a, key("ctrl+t"))
+	typeText(a, "users")
+	send(a, key("enter"))
+	send(a, key("ctrl+1"))
+	if a.active != 0 {
+		t.Fatal("ctrl+1 should switch to the first tab")
+	}
+	send(a, key("ctrl+2"))
+	if a.active != 1 {
+		t.Fatal("ctrl+2 should switch to the second tab")
+	}
+	send(a, key("ctrl+9"))
+	if a.active != 1 {
+		t.Fatal("ctrl+9 with two tabs does nothing")
 	}
 }
 

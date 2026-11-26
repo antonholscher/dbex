@@ -36,15 +36,19 @@ type App struct {
 	tabs   []*tab
 	active int
 
-	finder *finder
-	prompt *prompt
-	help   bool
+	finder      *finder
+	prompt      *prompt
+	editor      *editor
+	help        bool
+	confirmQuit bool
 
 	width, height int
 
 	colCache  map[string]*colEntry
-	whereHist []string
-	sqlHist   []string
+	whereHist  []string
+	searchHist []string
+	sqlHist    []string
+	sqlDraft   string
 
 	flash    string
 	flashErr bool
@@ -93,6 +97,11 @@ type countMsg struct {
 
 type flashClearMsg struct{ id int }
 
+type allColumnsMsg struct {
+	cols map[string][]db.Column
+	err  error
+}
+
 // ---------------------------------------------------------------------------
 // commands
 
@@ -108,7 +117,18 @@ func (a *App) loadTables() tea.Cmd {
 	}
 }
 
-func tableKey(t db.Table) string { return t.Schema + "\x00" + t.Name }
+func tableKey(t db.Table) string { return t.Key() }
+
+// loadAllColumns fetches every table's columns in one query, for completion
+// in the SQL editor and instant previews in the finder.
+func (a *App) loadAllColumns() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cols, err := a.conn.AllColumns(ctx)
+		return allColumnsMsg{cols, err}
+	}
+}
 
 func (a *App) loadColumns(t db.Table) tea.Cmd {
 	key := tableKey(t)
@@ -126,11 +146,8 @@ func (a *App) loadColumns(t db.Table) tea.Cmd {
 
 func (a *App) loadPage(v *tableView, offset int) tea.Cmd {
 	gen := v.gen
-	q := v.query(a.conn)
+	q := v.execQuery(a.conn)
 	paged := v.filterable()
-	if paged && !v.hasTable && q == v.rawSQL {
-		q = a.conn.SelectQuery(v.from(a.conn), "", "", false)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	v.cancel = cancel
 	return func() tea.Msg {
@@ -159,7 +176,7 @@ func (a *App) loadPage(v *tableView, offset int) tea.Cmd {
 
 func (a *App) loadCount(v *tableView) tea.Cmd {
 	gen := v.gen
-	q := a.conn.CountQuery(v.from(a.conn), v.where)
+	q := a.conn.CountQuery(v.from(a.conn), v.fullWhere(a.conn))
 	v.totalState = 1
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -180,7 +197,7 @@ func (a *App) setFlash(msg string, isErr bool) tea.Cmd {
 // ---------------------------------------------------------------------------
 // tea.Model
 
-func (a *App) Init() tea.Cmd { return a.loadTables() }
+func (a *App) Init() tea.Cmd { return tea.Batch(a.loadTables(), a.loadAllColumns()) }
 
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -198,6 +215,14 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case columnsMsg:
 		a.colCache[msg.key] = &colEntry{cols: msg.cols, err: msg.err}
+		return a, nil
+
+	case allColumnsMsg:
+		for k, cols := range msg.cols {
+			if e := a.colCache[k]; e == nil || e.loading {
+				a.colCache[k] = &colEntry{cols: cols}
+			}
+		}
 		return a, nil
 
 	case pageMsg:
@@ -241,10 +266,16 @@ func (a *App) handlePage(msg pageMsg) tea.Cmd {
 			return a.setFlash("loading more rows failed: "+msg.err.Error(), true)
 		}
 		if v.origin != nil && a.isTop(v) && !v.loaded {
-			// Failed query from a prompt: step back and let the user fix it.
+			// Failed query from a prompt or the editor: step back and let
+			// the user fix it.
 			a.pop()
+			if v.origin.editor {
+				a.openEditor(v.origin.text)
+				a.editor.err = msg.err
+				return nil
+			}
 			target, _ := a.cur().top().(*tableView)
-			if v.origin.kind == promptWhere && target == nil {
+			if target == nil {
 				target = v
 			}
 			a.openPrompt(v.origin.kind, target, v.origin.text)
@@ -355,9 +386,19 @@ func (a *App) openPrompt(kind promptKind, target *tableView, value string) {
 		}
 		prefix := "SELECT * FROM " + from + " WHERE"
 		a.prompt = newPrompt(kind, prefix, value, target, a.whereHist)
-	} else {
-		a.prompt = newPrompt(kind, "", value, nil, a.sqlHist)
+		return
 	}
+	name := target.name
+	if !target.hasTable {
+		name = "query"
+	}
+	a.prompt = newPrompt(kind, "search "+name+":", value, target, a.searchHist)
+	a.prompt.prevHighlight = target.grid.highlight
+	target.grid.highlight = value
+}
+
+func (a *App) openEditor(value string) {
+	a.editor = newEditor(value, a.sqlHist)
 }
 
 func (a *App) openFinder(newTab bool) tea.Cmd {
@@ -396,6 +437,17 @@ func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	if a.prompt != nil {
 		return a.promptKey(msg)
 	}
+	if a.editor != nil {
+		return a.editorKey(msg)
+	}
+	if a.confirmQuit {
+		switch k {
+		case "y", "Y", "enter", "q":
+			return tea.Quit
+		}
+		a.confirmQuit = false
+		return nil
+	}
 	if rs := []rune(msg.Text); len(rs) > 1 && msg.Mod == 0 {
 		// Fast typing / key repeat can deliver several runes in one message;
 		// handle them as individual key presses.
@@ -428,19 +480,21 @@ func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "shift+tab", "ctrl+left", "alt+left", "[":
 		a.active = (a.active + len(a.tabs) - 1) % len(a.tabs)
 		return nil
-	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9":
+	case "ctrl+1", "ctrl+2", "ctrl+3", "ctrl+4", "ctrl+5", "ctrl+6", "ctrl+7", "ctrl+8", "ctrl+9",
+		"alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9":
 		n, _ := strconv.Atoi(k[len(k)-1:])
 		if n-1 < len(a.tabs) {
 			a.active = n - 1
 		}
 		return nil
 	case "q":
-		return tea.Quit
+		a.confirmQuit = true
+		return nil
 	case "?":
 		a.help = true
 		return nil
-	case ":":
-		a.openPrompt(promptSQL, nil, "")
+	case ":", "ctrl+e":
+		a.openEditor(a.sqlDraft)
 		return nil
 	case "esc":
 		t := a.cur()
@@ -490,34 +544,103 @@ func (a *App) promptKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "esc":
 		a.prompt = nil
+		if p.kind == promptSearch {
+			p.target.grid.highlight = p.prevHighlight
+		}
 		return nil
 	case "enter":
 		val := p.value()
 		a.prompt = nil
-		if p.kind == promptWhere {
-			a.whereHist = addHistory(a.whereHist, val)
-			src := p.target
-			if val == strings.TrimSpace(src.where) {
-				return nil // nothing changed
+		src := p.target
+		if p.kind == promptSearch {
+			src.grid.highlight = p.prevHighlight
+			a.searchHist = addHistory(a.searchHist, val)
+			if val == "" || val == src.search {
+				return nil
 			}
-			v := &tableView{
-				table: src.table, hasTable: src.hasTable, name: src.name, rawSQL: src.rawSQL,
-				where: val, loading: true, origin: &promptOrigin{kind: promptWhere, text: val},
-			}
-			v.grid.sortCol, v.grid.sortDesc = src.grid.sortCol, src.grid.sortDesc
+			v := a.derive(src)
+			v.search, v.searchCols, v.grid.highlight = val, src.grid.cols, val
+			v.origin = &promptOrigin{kind: promptSearch, text: val}
 			a.push(v)
 			return a.loadPage(v, 0)
 		}
-		if val == "" {
-			return nil
+		a.whereHist = addHistory(a.whereHist, val)
+		if val == strings.TrimSpace(src.where) {
+			return nil // nothing changed
 		}
-		a.sqlHist = addHistory(a.sqlHist, val)
-		q := strings.TrimRight(strings.TrimSpace(val), "; \n\t")
-		v := &tableView{rawSQL: q, loading: true, origin: &promptOrigin{kind: promptSQL, text: val}}
+		v := a.derive(src)
+		v.where = val
+		v.origin = &promptOrigin{kind: promptWhere, text: val}
 		a.push(v)
 		return a.loadPage(v, 0)
 	}
-	return p.update(msg)
+	cmd := p.update(msg)
+	if p.kind == promptSearch {
+		// Highlight matches in the loaded rows while typing.
+		p.target.grid.highlight = p.value()
+	}
+	return cmd
+}
+
+// derive creates a new view over the same relation as src (keeping its
+// WHERE clause and sort) to be pushed on top of it.
+func (a *App) derive(src *tableView) *tableView {
+	v := &tableView{
+		table: src.table, hasTable: src.hasTable, name: src.name, rawSQL: src.rawSQL,
+		where: src.where, search: src.search, searchCols: src.searchCols, loading: true,
+	}
+	v.grid.sortCol, v.grid.sortDesc = src.grid.sortCol, src.grid.sortDesc
+	v.grid.highlight = src.search
+	return v
+}
+
+func (a *App) editorKey(msg tea.KeyPressMsg) tea.Cmd {
+	e := a.editor
+	k := msg.String()
+	if k != "tab" {
+		e.cands = nil
+	}
+	switch k {
+	case "esc":
+		a.sqlDraft = e.value()
+		a.editor = nil
+		return nil
+	case "ctrl+r", "ctrl+enter", "alt+enter", "f5":
+		return a.runEditor()
+	case "enter":
+		if strings.HasSuffix(strings.TrimSpace(e.value()), ";") {
+			return a.runEditor()
+		}
+	case "tab":
+		a.complete(e)
+		return nil
+	case "ctrl+up", "alt+up":
+		e.history(-1)
+		return nil
+	case "ctrl+down", "alt+down":
+		e.history(1)
+		return nil
+	case "ctrl+l":
+		e.ta.SetValue("")
+		e.err = nil
+		return nil
+	}
+	return e.update(msg)
+}
+
+func (a *App) runEditor() tea.Cmd {
+	e := a.editor
+	q := e.statement()
+	if q == "" {
+		return nil
+	}
+	text := e.value()
+	a.sqlHist = addHistory(a.sqlHist, strings.TrimSpace(text))
+	a.sqlDraft = text
+	a.editor = nil
+	v := &tableView{rawSQL: q, loading: true, origin: &promptOrigin{editor: true, text: text}}
+	a.push(v)
+	return a.loadPage(v, 0)
 }
 
 func (a *App) maybeLoadMore(v *tableView) tea.Cmd {
@@ -554,12 +677,34 @@ func (a *App) tableKey(v *tableView, msg tea.KeyPressMsg) tea.Cmd {
 		g.moveCol(-len(g.cols), w)
 	case "$":
 		g.moveCol(len(g.cols), w)
-	case "/":
+	case "ctrl+g":
 		if !v.filterable() {
 			return a.setFlash("this statement cannot be filtered", false)
 		}
 		a.openPrompt(promptWhere, v, v.where)
 		return nil
+	case "/":
+		if !v.filterable() || !v.loaded || v.err != nil {
+			return a.setFlash("this result cannot be searched", false)
+		}
+		a.openPrompt(promptSearch, v, v.search)
+		return nil
+	case "n", "N":
+		dir := 1
+		if msg.String() == "N" {
+			dir = -1
+		}
+		found, wrapped := g.findMatch(dir)
+		g.scrollRows(h)
+		g.scrollCols(w)
+		switch {
+		case g.highlight == "":
+			return a.setFlash("no search — press / to search", false)
+		case !found:
+			return a.setFlash("no matches in the loaded rows", true)
+		case wrapped:
+			return tea.Batch(a.setFlash("search wrapped", false), a.maybeLoadMore(v))
+		}
 	case "enter":
 		if len(g.rows) == 0 {
 			return nil
@@ -595,7 +740,11 @@ func (a *App) tableKey(v *tableView, msg tea.KeyPressMsg) tea.Cmd {
 		g.toggleWide()
 	case "e":
 		// Open the current query in the SQL prompt for editing.
-		a.openPrompt(promptSQL, nil, v.query(a.conn))
+		q := v.displayQuery(a.conn)
+		if v.search != "" {
+			q = v.execQuery(a.conn)
+		}
+		a.openEditor(q)
 		return nil
 	}
 	return a.maybeLoadMore(v)
@@ -655,7 +804,7 @@ func (a *App) newRecordView(src *tableView, row int) *recordView {
 	}
 	return &recordView{
 		name: name, rowNum: row + 1, cols: src.grid.cols, types: src.grid.types,
-		row: src.grid.rows[row], cursor: src.grid.col, src: src,
+		row: src.grid.rows[row], cursor: src.grid.col, src: src, term: src.grid.highlight,
 	}
 }
 
@@ -729,8 +878,14 @@ func (a *App) render() string {
 	case a.finder != nil:
 		fb := a.finder.render(a.width, a.height, a.tables == nil, a.renderPreview)
 		screen = overlayCenter(dim(screen), fb, a.width, a.height)
+	case a.editor != nil:
+		screen = overlayCenter(dim(screen), a.editor.render(a.width, a.height), a.width, a.height)
 	case a.help:
 		screen = overlayCenter(dim(screen), renderHelp(), a.width, a.height)
+	case a.confirmQuit:
+		box := sBox.Padding(1, 3).Render(sTitle.Render("Quit dbex?") + "\n\n" +
+			keyHints("y", "yes", "n", "no"))
+		screen = overlayCenter(dim(screen), box, a.width, a.height)
 	}
 	return padBlock(screen, a.width, a.height)
 }
@@ -790,7 +945,10 @@ func (a *App) renderStatus(top view) string {
 	var left, right string
 	switch v := top.(type) {
 	case *tableView:
-		left = highlightSQL(v.query(a.conn))
+		left = highlightSQL(v.displayQuery(a.conn))
+		if v.search != "" {
+			left += sMuted.Render("  search ") + sMatch.Render(fmt.Sprintf("%q", v.search))
+		}
 		var parts []string
 		if v.loaded && !v.noColumns && v.err == nil {
 			g := &v.grid
@@ -853,16 +1011,24 @@ func (a *App) renderKeys(top view) string {
 	switch {
 	case a.finder != nil:
 		s = keyHints("↑↓", "select", "enter", "open", "esc", "cancel")
+	case a.editor != nil:
+		s = keyHints("ctrl+r", "run", "tab", "complete", "esc", "close")
+	case a.prompt != nil && a.prompt.kind == promptSearch:
+		s = keyHints("enter", "search all rows", "↑↓", "history", "esc", "cancel")
 	case a.prompt != nil:
 		s = keyHints("enter", "run", "↑↓", "history", "esc", "cancel")
 	default:
 		switch top.(type) {
 		case *tableView:
-			s = keyHints("ctrl+p", "tables", "/", "where", "s", "sort", "enter", "row", "ctrl+t", "new tab", "esc", "back", "?", "help")
+			if v := top.(*tableView); v.grid.highlight != "" {
+				s = keyHints("n/N", "next/prev match", "/", "search", "ctrl+g", "where", "enter", "row", "esc", "back", "?", "help")
+			} else {
+				s = keyHints("ctrl+p", "tables", "/", "search", "ctrl+g", "where", "ctrl+e", "sql", "s", "sort", "ctrl+t", "new tab", "esc", "back", "?", "help")
+			}
 		case *recordView:
 			s = keyHints("↑↓", "fields", "←→", "prev/next row", "y", "copy", "esc", "back")
 		default:
-			s = keyHints("ctrl+p", "open table", "ctrl+t", "new tab", ":", "sql", "?", "help", "q", "quit")
+			s = keyHints("ctrl+p", "open table", "ctrl+e", "sql editor", "ctrl+t", "new tab", "?", "help", "q", "quit")
 		}
 	}
 	return padBlock(" "+s, a.width, 1)
@@ -913,17 +1079,19 @@ func renderHelp() string {
 			{"ctrl+t", "new tab"},
 			{"ctrl+w", "close tab"},
 			{"tab / shift+tab", "next / previous tab"},
-			{"alt+1…9", "jump to tab"},
-			{":", "run arbitrary SQL"},
+			{"ctrl+1…9", "jump to tab (alt+1…9 also works)"},
+			{"ctrl+e / :", "SQL editor (joins, anything)"},
 			{"esc", "go back one step"},
-			{"q / ctrl+c", "quit"},
+			{"q", "quit (asks first)"},
 		}},
 		{"Table", [][2]string{
 			{"↑↓←→ / hjkl", "move"},
 			{"pgup / pgdn", "page up / down"},
 			{"g / G", "first / last row"},
 			{"0 / $", "first / last column"},
-			{"/", "filter with a WHERE clause"},
+			{"/", "quick search in every column"},
+			{"n / N", "next / previous match"},
+			{"ctrl+g", "filter with a WHERE clause"},
 			{"s", "sort by column (asc → desc → off)"},
 			{"enter", "show row details"},
 			{"y / Y", "copy cell / row as JSON"},
@@ -992,6 +1160,11 @@ func (a *App) handlePaste(msg tea.PasteMsg) tea.Cmd {
 		return tea.Batch(cmd, a.previewCmd())
 	case a.prompt != nil:
 		a.prompt.input, cmd = a.prompt.input.Update(msg)
+		if a.prompt.kind == promptSearch {
+			a.prompt.target.grid.highlight = a.prompt.value()
+		}
+	case a.editor != nil:
+		cmd = a.editor.update(msg)
 	}
 	return cmd
 }

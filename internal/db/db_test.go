@@ -175,3 +175,56 @@ func TestSQLiteBrowse(t *testing.T) {
 		t.Fatalf("subquery: %v %v", res, err)
 	}
 }
+
+func TestSearchAndAllColumns(t *testing.T) {
+	c := openFixture(t)
+	ctx := context.Background()
+	tables, _ := c.Tables(ctx)
+	people := tables[1]
+
+	cond := c.SearchCondition([]string{"id", "name", "note", "name"}, "TWO 3")
+	if strings.Count(cond, "CAST(") != 3 {
+		t.Fatalf("duplicate columns should be searched once: %s", cond)
+	}
+	res, err := c.Page(ctx, c.SelectQuery(c.QualifiedName(people), cond, "id", false), 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "line one\nline two 3" and ids 30, 33, 36 ... contain "two 3" only for id 3, 30..39 with notes.
+	for _, r := range res.Rows {
+		if !strings.Contains(strings.ToLower(r[4].Val), "two 3") {
+			t.Fatalf("unexpected match %v", r)
+		}
+	}
+	if len(res.Rows) == 0 {
+		t.Fatal("expected matches")
+	}
+
+	// Wildcards and quotes in the term are literal.
+	for _, term := range []string{"%", "_", "it's", "!"} {
+		cond := c.SearchCondition([]string{"name"}, term)
+		res, err := c.Page(ctx, c.SelectQuery(c.QualifiedName(people), cond, "", false), 10, 0)
+		if err != nil || len(res.Rows) != 0 {
+			t.Fatalf("term %q: %d rows, err %v (%s)", term, len(res.Rows), err, cond)
+		}
+	}
+	if got := AndWhere("a = 1", "b = 2 OR c = 3"); got != "(a = 1) AND (b = 2 OR c = 3)" {
+		t.Fatal(got)
+	}
+
+	all, err := c.AllColumns(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all[people.Key()]) != 5 || len(all[tables[0].Key()]) != 5 {
+		t.Fatalf("all columns = %v", all)
+	}
+}
+
+func TestFloatFormatting(t *testing.T) {
+	for in, want := range map[float64]string{28388.579999999998: "28388.58", 0.1 + 0.2: "0.3", 42: "42", 1.5e-7: "1.5e-07"} {
+		if got := toCell(in).Val; got != want {
+			t.Errorf("%v -> %s, want %s", in, got, want)
+		}
+	}
+}

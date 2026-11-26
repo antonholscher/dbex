@@ -50,6 +50,9 @@ type Table struct {
 	Type   string // "table", "view", "matview", "foreign", "partitioned"
 }
 
+// Key uniquely identifies a table within a connection.
+func (t Table) Key() string { return t.Schema + "\x00" + t.Name }
+
 // Column describes a single column of a table.
 type Column struct {
 	Name    string
@@ -319,6 +322,97 @@ func (c *Conn) Columns(ctx context.Context, t Table) ([]Column, error) {
 	return out, rows.Err()
 }
 
+// AllColumns describes the columns of every table in one round trip, keyed
+// by Table.Key. Used for completion and previews.
+func (c *Conn) AllColumns(ctx context.Context) (map[string][]Column, error) {
+	var q string
+	switch c.Kind {
+	case Postgres:
+		q = `SELECT n.nspname, c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+		       COALESCE((SELECT true FROM pg_index i
+		                 WHERE i.indrelid = a.attrelid AND i.indisprimary
+		                   AND a.attnum = ANY(i.indkey)), false)
+		     FROM pg_attribute a
+		     JOIN pg_class c ON c.oid = a.attrelid
+		     JOIN pg_namespace n ON n.oid = c.relnamespace
+		     WHERE c.relkind IN ('r','v','m','f','p') AND NOT c.relispartition
+		       AND a.attnum > 0 AND NOT a.attisdropped
+		       AND n.nspname NOT IN ('pg_catalog','information_schema')
+		       AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%'
+		     ORDER BY n.nspname, c.relname, a.attnum`
+	case SQLite:
+		q = `SELECT 'main', m.name, p.name, p.type, p."notnull", p.pk > 0
+		     FROM sqlite_master m JOIN pragma_table_info(m.name) p
+		     WHERE m.type IN ('table','view') AND m.name NOT LIKE 'sqlite_%'
+		     ORDER BY m.name, p.cid`
+	case MySQL:
+		q = `SELECT table_schema, table_name, column_name, column_type, is_nullable = 'NO', column_key = 'PRI'
+		     FROM information_schema.columns
+		     WHERE table_schema NOT IN ('mysql','information_schema','performance_schema','sys')
+		       AND (DATABASE() IS NULL OR table_schema = DATABASE())
+		     ORDER BY table_schema, table_name, ordinal_position`
+	}
+	rows, err := c.DB.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]Column{}
+	for rows.Next() {
+		var t Table
+		var col Column
+		if err := rows.Scan(&t.Schema, &t.Name, &col.Name, &col.Type, &col.NotNull, &col.PK); err != nil {
+			return nil, err
+		}
+		out[t.Key()] = append(out[t.Key()], col)
+	}
+	return out, rows.Err()
+}
+
+// SearchCondition builds a WHERE condition matching rows where any of cols
+// contains term (case-insensitive), e.g. for quick search.
+func (c *Conn) SearchCondition(cols []string, term string) string {
+	r := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_", "'", "''")
+	lit := r.Replace(term)
+	if c.Kind == MySQL {
+		lit = strings.ReplaceAll(lit, `\`, `\\`)
+	}
+	pattern := "'%" + lit + "%'"
+	seen := map[string]bool{}
+	var parts []string
+	for _, col := range cols {
+		if seen[col] {
+			continue
+		}
+		seen[col] = true
+		q := c.QuoteIdent(col)
+		switch c.Kind {
+		case Postgres:
+			parts = append(parts, fmt.Sprintf("CAST(%s AS TEXT) ILIKE %s ESCAPE '!'", q, pattern))
+		case MySQL:
+			parts = append(parts, fmt.Sprintf("CAST(%s AS CHAR) LIKE %s ESCAPE '!'", q, pattern))
+		default:
+			parts = append(parts, fmt.Sprintf("CAST(%s AS TEXT) LIKE %s ESCAPE '!'", q, pattern))
+		}
+	}
+	if len(parts) == 0 {
+		return "1 = 0"
+	}
+	return strings.Join(parts, " OR ")
+}
+
+// AndWhere combines two WHERE conditions.
+func AndWhere(a, b string) string {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return "(" + a + ") AND (" + b + ")"
+}
+
 // Subquery turns a SELECT statement into a FROM expression so it can be
 // filtered, sorted and paged like a table.
 func (c *Conn) Subquery(query string) string {
@@ -475,7 +569,8 @@ func toCell(v any) Cell {
 		}
 		return Cell{Val: "false"}
 	case float64:
-		return Cell{Val: fmt.Sprintf("%g", x)}
+		// 15 significant digits hides binary noise such as 0.1+0.2.
+		return Cell{Val: strconv.FormatFloat(x, 'g', 15, 64)}
 	case float32:
 		return Cell{Val: fmt.Sprintf("%g", x)}
 	case [16]byte: // uuid
