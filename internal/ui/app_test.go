@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/antonholscher/dbex/internal/db"
 	tea "charm.land/bubbletea/v2"
+	"github.com/antonholscher/dbex/internal/db"
 	"github.com/charmbracelet/x/ansi"
 )
 

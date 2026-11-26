@@ -16,8 +16,8 @@ import (
 // editor is the multi-line SQL editor (ctrl+e / :). Whatever it runs opens
 // as a result view in the current tab.
 type editor struct {
-	ta    textarea.Model
-	err   error
+	ta      textarea.Model
+	err     error
 	cands   []string // completion candidates from the last tab press
 	candIdx int      // candidate inserted by repeated tab presses (-1: none)
 

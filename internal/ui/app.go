@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/antonholscher/dbex/internal/db"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/antonholscher/dbex/internal/db"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -44,7 +44,7 @@ type App struct {
 
 	width, height int
 
-	colCache  map[string]*colEntry
+	colCache   map[string]*colEntry
 	whereHist  []string
 	searchHist []string
 	sqlHist    []string

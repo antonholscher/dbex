@@ -4,8 +4,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/antonholscher/dbex/internal/db"
 	"charm.land/lipgloss/v2"
+	"github.com/antonholscher/dbex/internal/db"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -32,7 +32,7 @@ type grid struct {
 	sortCol   string
 	sortDesc  bool
 	highlight string // quick-search term to highlight (case-insensitive)
-	total    int64 // total row count if known (for the gutter width), else 0
+	total     int64  // total row count if known (for the gutter width), else 0
 }
 
 func (g *grid) setColumns(cols, types []string) {

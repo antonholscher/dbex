@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"os"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/antonholscher/dbex/internal/db"
 	"github.com/antonholscher/dbex/internal/ui"
-	tea "charm.land/bubbletea/v2"
 )
 
 var version = "dev"

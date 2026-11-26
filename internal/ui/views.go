@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/antonholscher/dbex/internal/db"
 	"charm.land/lipgloss/v2"
+	"github.com/antonholscher/dbex/internal/db"
 	"github.com/charmbracelet/x/ansi"
 )
 

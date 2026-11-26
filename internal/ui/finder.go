@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/antonholscher/dbex/internal/db"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/antonholscher/dbex/internal/db"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/sahilm/fuzzy"
 )
