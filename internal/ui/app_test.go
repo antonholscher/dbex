@@ -1,0 +1,404 @@
+package ui
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/antonholscher/dbex/internal/db"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+)
+
+func fixture(t *testing.T) *db.Conn {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "ui.db")
+	raw, err := sql.Open("sqlite", "file:"+file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		`CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT, total REAL, payload TEXT)`,
+		`CREATE TABLE order_items (order_id INTEGER, sku TEXT)`,
+		`CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)`,
+	}
+	for i := 1; i <= 1000; i++ {
+		status := []string{"paid", "shipped", "cancelled"}[i%3]
+		stmts = append(stmts, fmt.Sprintf(`INSERT INTO orders VALUES (%d, '%s', %d.5, '{"n": %d, "tags": ["a", "b"]}')`, i, status, i, i))
+	}
+	stmts = append(stmts, `INSERT INTO users VALUES (1, 'a@example.com'), (2, NULL)`)
+	tx, _ := raw.Begin()
+	for _, s := range stmts {
+		if _, err := tx.Exec(s); err != nil {
+			t.Fatalf("%v: %s", err, s)
+		}
+	}
+	tx.Commit()
+	raw.Close()
+	c, err := db.Open(context.Background(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// run executes a command synchronously and feeds resulting messages back
+// into the app. Commands that do not finish quickly (ticks) are skipped.
+func run(a *App, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	ch := make(chan tea.Msg, 1)
+	go func() { ch <- cmd() }()
+	var msg tea.Msg
+	select {
+	case msg = <-ch:
+	case <-time.After(300 * time.Millisecond):
+		return
+	}
+	switch m := msg.(type) {
+	case nil:
+	case tea.BatchMsg:
+		for _, c := range m {
+			run(a, c)
+		}
+	default:
+		_, next := a.Update(m)
+		run(a, next)
+	}
+}
+
+func send(a *App, msgs ...tea.Msg) {
+	for _, m := range msgs {
+		_, cmd := a.Update(m)
+		run(a, cmd)
+	}
+}
+
+func key(s string) tea.Msg {
+	switch s {
+	case "enter":
+		return tea.KeyMsg{Type: tea.KeyEnter}
+	case "esc":
+		return tea.KeyMsg{Type: tea.KeyEsc}
+	case "ctrl+p":
+		return tea.KeyMsg{Type: tea.KeyCtrlP}
+	case "ctrl+t":
+		return tea.KeyMsg{Type: tea.KeyCtrlT}
+	case "ctrl+w":
+		return tea.KeyMsg{Type: tea.KeyCtrlW}
+	case "ctrl+u":
+		return tea.KeyMsg{Type: tea.KeyCtrlU}
+	case "tab":
+		return tea.KeyMsg{Type: tea.KeyTab}
+	case "down":
+		return tea.KeyMsg{Type: tea.KeyDown}
+	case "up":
+		return tea.KeyMsg{Type: tea.KeyUp}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
+}
+
+func typeText(a *App, s string) {
+	for _, r := range s {
+		send(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+}
+
+func newApp(t *testing.T) *App {
+	a := New(fixture(t))
+	send(a, tea.WindowSizeMsg{Width: 120, Height: 30})
+	run(a, a.Init())
+	if len(a.tables) != 3 {
+		t.Fatalf("tables = %v (err %v)", a.tables, a.tablesErr)
+	}
+	return a
+}
+
+func top(a *App) view { return a.cur().top() }
+
+func topTable(t *testing.T, a *App) *tableView {
+	t.Helper()
+	v, ok := top(a).(*tableView)
+	if !ok {
+		t.Fatalf("top view is %T, want *tableView", top(a))
+	}
+	return v
+}
+
+func screen(a *App) string { return ansi.Strip(a.View()) }
+
+func openTable(t *testing.T, a *App, query string) *tableView {
+	t.Helper()
+	send(a, key("ctrl+p"))
+	if a.finder == nil {
+		t.Fatal("finder did not open")
+	}
+	typeText(a, query)
+	send(a, key("enter"))
+	if a.finder != nil {
+		t.Fatal("finder still open")
+	}
+	return topTable(t, a)
+}
+
+func TestFinderOpensTable(t *testing.T) {
+	a := newApp(t)
+	send(a, key("ctrl+p"))
+	typeText(a, "oi") // fuzzy: order_items
+	if got := a.finder.names[a.finder.matches[0].idx]; got != "order_items" {
+		t.Fatalf("best match = %s", got)
+	}
+	if !strings.Contains(screen(a), "order_items") {
+		t.Fatal("finder not rendered")
+	}
+	send(a, key("esc"))
+	if a.finder != nil || len(a.cur().stack) != 1 {
+		t.Fatal("esc should close the finder without opening anything")
+	}
+
+	v := openTable(t, a, "orders")
+	if v.name != "orders" || len(v.grid.rows) != pageSize || !v.hasMore {
+		t.Fatalf("view: name=%s rows=%d more=%v err=%v", v.name, len(v.grid.rows), v.hasMore, v.err)
+	}
+	if v.totalState != 2 || v.total != 1000 {
+		t.Fatalf("count = %d (state %d)", v.total, v.totalState)
+	}
+	if s := screen(a); !strings.Contains(s, "row 1/1,000") || !strings.Contains(s, `SELECT * FROM "orders"`) {
+		t.Fatalf("status line missing:\n%s", s)
+	}
+}
+
+func TestWhereFilterAndEscBack(t *testing.T) {
+	a := newApp(t)
+	base := openTable(t, a, "orders")
+
+	send(a, key("/"))
+	if a.prompt == nil || a.prompt.kind != promptWhere {
+		t.Fatal("where prompt not open")
+	}
+	if !strings.Contains(screen(a), `SELECT * FROM "orders" WHERE`) {
+		t.Fatal("prompt prefix not shown")
+	}
+	typeText(a, "status = 'cancelled' AND id < 100")
+	send(a, key("enter"))
+
+	v := topTable(t, a)
+	if v == base || v.where != "status = 'cancelled' AND id < 100" {
+		t.Fatalf("filtered view not pushed: %+v", v.where)
+	}
+	if len(v.grid.rows) != 33 {
+		t.Fatalf("filtered rows = %d", len(v.grid.rows))
+	}
+	for _, r := range v.grid.rows {
+		if r[1].Val != "cancelled" {
+			t.Fatalf("unexpected row %v", r)
+		}
+	}
+	if len(a.cur().stack) != 3 {
+		t.Fatalf("stack depth = %d", len(a.cur().stack))
+	}
+
+	// "/" again pre-fills the current clause for refinement.
+	send(a, key("/"))
+	if a.prompt.input.Value() != v.where {
+		t.Fatalf("prompt prefill = %q", a.prompt.input.Value())
+	}
+	send(a, key("esc"))
+	if a.prompt != nil || top(a) != v {
+		t.Fatal("esc should only close the prompt")
+	}
+
+	send(a, key("esc"))
+	if top(a) != base {
+		t.Fatal("esc should return to the unfiltered table")
+	}
+	send(a, key("esc"))
+	if _, ok := top(a).(*welcomeView); !ok {
+		t.Fatalf("expected welcome view, got %T", top(a))
+	}
+}
+
+func TestBadWhereReopensPrompt(t *testing.T) {
+	a := newApp(t)
+	base := openTable(t, a, "orders")
+	send(a, key("/"))
+	typeText(a, "nope = 1")
+	send(a, key("enter"))
+	if top(a) != base {
+		t.Fatal("failed query should not stay on the stack")
+	}
+	if a.prompt == nil || a.prompt.err == nil || a.prompt.input.Value() != "nope = 1" {
+		t.Fatalf("prompt should be reopened with the error: %+v", a.prompt)
+	}
+	if !strings.Contains(screen(a), "no such column: nope") {
+		t.Fatal("error not displayed")
+	}
+	// Fix it and run again.
+	send(a, key("ctrl+u"))
+	typeText(a, "id = 7")
+	send(a, key("enter"))
+	if v := topTable(t, a); len(v.grid.rows) != 1 || v.grid.rows[0][0].Val != "7" {
+		t.Fatalf("rows = %v", v.grid.rows)
+	}
+}
+
+func TestTabs(t *testing.T) {
+	a := newApp(t)
+	openTable(t, a, "orders")
+
+	send(a, key("ctrl+t"))
+	if len(a.tabs) != 2 || a.active != 1 || a.finder == nil {
+		t.Fatal("ctrl+t should open a new tab with the finder")
+	}
+	send(a, key("esc"))
+	if len(a.tabs) != 1 || a.active != 0 {
+		t.Fatal("cancelling the finder of a new tab should close it")
+	}
+
+	send(a, key("ctrl+t"))
+	typeText(a, "users")
+	send(a, key("enter"))
+	if topTable(t, a).name != "users" {
+		t.Fatal("users not opened in new tab")
+	}
+	s := screen(a)
+	if !strings.Contains(s, "1 orders") || !strings.Contains(s, "2 users") {
+		t.Fatalf("tab bar wrong:\n%s", strings.Split(s, "\n")[0])
+	}
+	send(a, key("tab"))
+	if a.active != 0 || topTable(t, a).name != "orders" {
+		t.Fatal("tab should switch to the first tab")
+	}
+	send(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2"), Alt: true})
+	if a.active != 1 {
+		t.Fatal("alt+2 should switch to the second tab")
+	}
+	// esc twice: back to welcome, then the (now empty) tab closes.
+	send(a, key("esc"), key("esc"))
+	if len(a.tabs) != 1 {
+		t.Fatalf("tabs = %d", len(a.tabs))
+	}
+	send(a, key("ctrl+w"))
+	if _, ok := top(a).(*welcomeView); !ok || len(a.tabs) != 1 {
+		t.Fatal("closing the last tab should leave a fresh tab")
+	}
+}
+
+func TestSortPagingAndRecord(t *testing.T) {
+	a := newApp(t)
+	v := openTable(t, a, "orders")
+
+	send(a, key("s"))
+	if v.grid.sortCol != "id" || v.grid.sortDesc {
+		t.Fatal("first s sorts ascending")
+	}
+	send(a, key("s"))
+	if !v.grid.sortDesc || v.grid.rows[0][0].Val != "1000" {
+		t.Fatalf("second s sorts descending, first row = %v", v.grid.rows[0])
+	}
+	send(a, key("s"))
+	if v.grid.sortCol != "" {
+		t.Fatal("third s clears the sort")
+	}
+
+	// Jump to the end repeatedly: more pages load until everything is in.
+	for i := 0; i < 10 && v.hasMore; i++ {
+		send(a, key("G"))
+	}
+	if len(v.grid.rows) != 1000 || v.hasMore {
+		t.Fatalf("rows after paging = %d more=%v", len(v.grid.rows), v.hasMore)
+	}
+	if v.grid.rows[999][0].Val != "1000" {
+		t.Fatalf("last row = %v", v.grid.rows[999])
+	}
+
+	send(a, key("g"), key("l"), key("l"), key("l"), key("enter"))
+	r, ok := top(a).(*recordView)
+	if !ok {
+		t.Fatalf("enter should open the record view, got %T", top(a))
+	}
+	if r.cursor != 3 || r.row[0].Val != "1" {
+		t.Fatalf("record cursor=%d row=%v", r.cursor, r.row)
+	}
+	if s := screen(a); !strings.Contains(s, `"tags": [`) {
+		t.Fatalf("JSON should be pretty-printed:\n%s", s)
+	}
+	send(a, key("l"))
+	if r.row[0].Val != "2" || v.grid.cursor != 1 {
+		t.Fatal("right arrow should move to the next row")
+	}
+	send(a, key("esc"))
+	if top(a) != v {
+		t.Fatal("esc returns to the table")
+	}
+}
+
+func TestSQLPrompt(t *testing.T) {
+	a := newApp(t)
+	send(a, key(":"))
+	typeText(a, "SELECT status, count(*) AS n FROM orders GROUP BY status;")
+	send(a, key("enter"))
+	v := topTable(t, a)
+	if v.hasTable || len(v.grid.rows) != 3 || len(v.grid.cols) != 2 {
+		t.Fatalf("raw query result: rows=%d cols=%v err=%v", len(v.grid.rows), v.grid.cols, v.err)
+	}
+
+	// Filter and sort the ad-hoc result.
+	send(a, key("/"))
+	typeText(a, "n > 333")
+	send(a, key("enter"))
+	f := topTable(t, a)
+	if len(f.grid.rows) != 1 || f.grid.rows[0][0].Val != "shipped" {
+		t.Fatalf("filtered raw rows = %v err=%v", f.grid.rows, f.err)
+	}
+	send(a, key("esc"))
+
+	// Statements without a result set.
+	send(a, key(":"))
+	typeText(a, "CREATE TABLE extra (x INTEGER)")
+	send(a, key("enter"))
+	if v := topTable(t, a); !v.noColumns || v.err != nil {
+		t.Fatalf("DDL: noColumns=%v err=%v", v.noColumns, v.err)
+	}
+	if len(a.tables) != 4 {
+		t.Fatal("table list should refresh after DDL")
+	}
+
+	// Errors reopen the prompt.
+	send(a, key(":"))
+	typeText(a, "SELEC 1")
+	send(a, key("enter"))
+	if a.prompt == nil || a.prompt.err == nil {
+		t.Fatal("syntax error should reopen the prompt")
+	}
+}
+
+func TestRenderSizes(t *testing.T) {
+	a := newApp(t)
+	openTable(t, a, "orders")
+	send(a, key("enter"))
+	send(a, key("esc"), key("/"))
+	for _, sz := range [][2]int{{120, 30}, {80, 24}, {40, 10}, {20, 5}, {10, 3}} {
+		send(a, tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		for _, state := range []func(){
+			func() {},
+			func() { send(a, key("esc"), key("ctrl+p")) },
+			func() { send(a, key("esc"), key("?")) },
+			func() { send(a, key("esc"), key("enter")) },
+		} {
+			state()
+			out := a.View()
+			lines := strings.Split(out, "\n")
+			if len(lines) > sz[1] && sz[1] >= 5 {
+				t.Errorf("%dx%d: %d lines rendered", sz[0], sz[1], len(lines))
+			}
+		}
+		send(a, key("esc"), key("esc"))
+	}
+}

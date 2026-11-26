@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -29,6 +32,7 @@ type tableView struct {
 	grid grid
 
 	gen         int // bumped on reload; stale async results are dropped
+	cancel      context.CancelFunc
 	loading     bool
 	loadingMore bool
 	hasMore     bool
@@ -52,21 +56,33 @@ type promptOrigin struct {
 }
 
 func (v *tableView) title() string {
+	name := v.name
 	if !v.hasTable {
-		return "query"
+		name = "query"
 	}
 	if v.where != "" {
-		return v.name + "*"
+		return name + "*"
 	}
-	return v.name
+	return name
+}
+
+// filterable reports whether WHERE/ORDER BY can be applied to this view.
+func (v *tableView) filterable() bool { return v.hasTable || db.IsSelect(v.rawSQL) }
+
+// from returns the FROM expression for this view.
+func (v *tableView) from(c *db.Conn) string {
+	if v.hasTable {
+		return c.QualifiedName(v.table)
+	}
+	return c.Subquery(v.rawSQL)
 }
 
 // query returns the SQL that produces this view's rows (without paging).
 func (v *tableView) query(c *db.Conn) string {
-	if !v.hasTable {
+	if !v.hasTable && (!db.IsSelect(v.rawSQL) || (v.where == "" && v.grid.sortCol == "")) {
 		return v.rawSQL
 	}
-	return c.SelectQuery(v.table, v.where, v.grid.sortCol, v.grid.sortDesc)
+	return c.SelectQuery(v.from(c), v.where, v.grid.sortCol, v.grid.sortDesc)
 }
 
 func (v *tableView) render(width, height int) string {
@@ -126,7 +142,7 @@ func (r *recordView) layout(width int) ([]string, []int) {
 		} else if cell.Val == "" {
 			val = sMuted.Render("(empty)")
 		} else {
-			val = sText.Render(wrapText(strings.ReplaceAll(cell.Val, "\t", "    "), valW))
+			val = sText.Render(wrapText(strings.ReplaceAll(prettyJSON(cell.Val), "\t", "    "), valW))
 		}
 		valLines := strings.Split(val, "\n")
 		label := ansi.Truncate(c, nameW, "…")
@@ -252,4 +268,20 @@ func plural(n int, word string) string {
 		return fmt.Sprintf("1 %s", word)
 	}
 	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// prettyJSON indents s if it is a JSON object or array.
+func prettyJSON(s string) string {
+	t := strings.TrimSpace(s)
+	if len(t) < 2 || !((t[0] == '{' && t[len(t)-1] == '}') || (t[0] == '[' && t[len(t)-1] == ']')) {
+		return s
+	}
+	if !json.Valid([]byte(t)) {
+		return s
+	}
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, []byte(t), "", "  "); err != nil {
+		return s
+	}
+	return buf.String()
 }

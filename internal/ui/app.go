@@ -125,37 +125,25 @@ func (a *App) loadColumns(t db.Table) tea.Cmd {
 	}
 }
 
-func isSelectLike(q string) bool {
-	f := strings.ToLower(strings.Fields(q + " x")[0])
-	return f == "select" || f == "with" || f == "values" || f == "table"
-}
-
-func returnsRows(q string) bool {
-	f := strings.ToLower(strings.Fields(q + " x")[0])
-	switch f {
-	case "select", "with", "values", "table", "show", "pragma", "explain", "describe", "desc":
-		return true
-	}
-	return strings.Contains(strings.ToLower(q), " returning ")
-}
-
 func (a *App) loadPage(v *tableView, offset int) tea.Cmd {
 	gen := v.gen
 	q := v.query(a.conn)
-	raw := !v.hasTable
+	paged := v.filterable()
+	if paged && !v.hasTable && q == v.rawSQL {
+		q = a.conn.SelectQuery(v.from(a.conn), "", "", false)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	v.cancel = cancel
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		var (
 			res *db.Result
 			err error
 		)
 		switch {
-		case !raw:
+		case paged:
 			res, err = a.conn.Page(ctx, q, pageSize, offset)
-		case isSelectLike(q):
-			res, err = a.conn.Page(ctx, "SELECT * FROM ("+q+") AS dbex_q", pageSize, offset)
-		case returnsRows(q):
+		case db.ReturnsRows(q):
 			res, err = a.conn.Exec(ctx, q, 10000)
 		default:
 			start := time.Now()
@@ -172,7 +160,7 @@ func (a *App) loadPage(v *tableView, offset int) tea.Cmd {
 
 func (a *App) loadCount(v *tableView) tea.Cmd {
 	gen := v.gen
-	q := a.conn.CountQuery(v.table, v.where)
+	q := a.conn.CountQuery(v.from(a.conn), v.where)
 	v.totalState = 1
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -289,7 +277,7 @@ func (a *App) handlePage(msg pageMsg) tea.Cmd {
 			v.total = int64(len(v.grid.rows))
 			v.totalState = 2
 			v.grid.total = v.total
-		} else if v.hasTable {
+		} else if v.filterable() {
 			return a.loadCount(v)
 		}
 	}
@@ -313,11 +301,25 @@ func (a *App) push(v view) {
 func (a *App) pop() {
 	t := a.cur()
 	if len(t.stack) > 1 {
+		discard(t.top())
 		t.stack = t.stack[:len(t.stack)-1]
 	}
 }
 
+// discard stops any in-flight work for a view that is being thrown away.
+func discard(v view) {
+	if tv, ok := v.(*tableView); ok {
+		tv.gen++
+		if tv.cancel != nil {
+			tv.cancel()
+		}
+	}
+}
+
 func (a *App) closeTab() {
+	for _, v := range a.cur().stack {
+		discard(v)
+	}
 	if len(a.tabs) == 1 {
 		a.tabs[0] = a.newTab()
 		return
@@ -345,7 +347,11 @@ func (a *App) openTable(t db.Table) tea.Cmd {
 
 func (a *App) openPrompt(kind promptKind, target *tableView, value string) {
 	if kind == promptWhere {
-		prefix := "SELECT * FROM " + a.conn.QualifiedName(target.table) + " WHERE"
+		from := "(…)"
+		if target.hasTable {
+			from = a.conn.QualifiedName(target.table)
+		}
+		prefix := "SELECT * FROM " + from + " WHERE"
 		a.prompt = newPrompt(kind, prefix, value, target, a.whereHist)
 	} else {
 		a.prompt = newPrompt(kind, "", value, nil, a.sqlHist)
@@ -354,7 +360,7 @@ func (a *App) openPrompt(kind promptKind, target *tableView, value string) {
 
 func (a *App) openFinder(newTab bool) tea.Cmd {
 	a.finder = newFinder(a.conn, a.tables, newTab)
-	return tea.Batch(textinputBlink(), a.previewCmd())
+	return a.previewCmd()
 }
 
 func (a *App) previewCmd() tea.Cmd {
@@ -433,7 +439,7 @@ func (a *App) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case ":":
 		a.openPrompt(promptSQL, nil, "")
-		return textinputBlink()
+		return nil
 	case "esc":
 		t := a.cur()
 		if len(t.stack) > 1 {
@@ -493,8 +499,8 @@ func (a *App) promptKey(msg tea.KeyMsg) tea.Cmd {
 				return nil // nothing changed
 			}
 			v := &tableView{
-				table: src.table, hasTable: true, name: src.name, where: val, loading: true,
-				origin: &promptOrigin{kind: promptWhere, text: val},
+				table: src.table, hasTable: src.hasTable, name: src.name, rawSQL: src.rawSQL,
+				where: val, loading: true, origin: &promptOrigin{kind: promptWhere, text: val},
 			}
 			v.grid.sortCol, v.grid.sortDesc = src.grid.sortCol, src.grid.sortDesc
 			a.push(v)
@@ -547,11 +553,11 @@ func (a *App) tableKey(v *tableView, msg tea.KeyMsg) tea.Cmd {
 	case "$":
 		g.moveCol(len(g.cols), w)
 	case "/":
-		if !v.hasTable {
-			return a.setFlash("filtering works on tables — edit the query with :", false)
+		if !v.filterable() {
+			return a.setFlash("this statement cannot be filtered", false)
 		}
 		a.openPrompt(promptWhere, v, v.where)
-		return textinputBlink()
+		return nil
 	case "enter":
 		if len(g.rows) == 0 {
 			return nil
@@ -559,7 +565,7 @@ func (a *App) tableKey(v *tableView, msg tea.KeyMsg) tea.Cmd {
 		a.push(a.newRecordView(v, g.cursor))
 		return nil
 	case "s":
-		if !v.hasTable || len(g.cols) == 0 {
+		if !v.filterable() || len(g.cols) == 0 {
 			return nil
 		}
 		col := g.cols[g.col]
@@ -582,7 +588,7 @@ func (a *App) tableKey(v *tableView, msg tea.KeyMsg) tea.Cmd {
 	case "e":
 		// Open the current query in the SQL prompt for editing.
 		a.openPrompt(promptSQL, nil, v.query(a.conn))
-		return textinputBlink()
+		return nil
 	}
 	return a.maybeLoadMore(v)
 }
@@ -663,7 +669,7 @@ func (a *App) View() string {
 	w, h := a.bodySize()
 	top := a.cur().top()
 
-	body := top.render(w, h)
+	body := padBlock(top.render(w, h), w, h)
 	screen := a.renderTabBar() + "\n" + body + "\n"
 	if a.prompt != nil {
 		screen += a.prompt.render(a.width) + "\n"
@@ -679,7 +685,7 @@ func (a *App) View() string {
 	case a.help:
 		screen = overlayCenter(dim(screen), renderHelp(), a.width, a.height)
 	}
-	return screen
+	return padBlock(screen, a.width, a.height)
 }
 
 func (a *App) renderTabBar() string {

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/antonholscher/dbex/internal/db"
+	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -35,6 +36,7 @@ func newFinder(c *db.Conn, tables []db.Table, newTab bool) *finder {
 	ti.PlaceholderStyle = sMuted
 	ti.TextStyle = sText
 	ti.Cursor.Style = lipgloss.NewStyle().Foreground(cAccent2)
+	ti.Cursor.SetMode(cursor.CursorStatic)
 	ti.Focus()
 	f := &finder{input: ti, newTab: newTab}
 	f.setTables(c, tables)
@@ -106,7 +108,7 @@ func (f *finder) update(msg tea.KeyMsg) tea.Cmd {
 }
 
 func (f *finder) boxSize(sw, sh int) (int, int) {
-	return min(110, sw-4), min(26, sh-2)
+	return max(20, min(110, sw-4)), max(7, min(26, sh-2))
 }
 
 // render draws the finder box. cols holds cached column info per table key.

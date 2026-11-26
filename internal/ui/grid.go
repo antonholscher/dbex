@@ -336,6 +336,10 @@ func (g *grid) render(width, height int) string {
 
 // padBlock pads/truncates s to exactly width x height.
 func padBlock(s string, width, height int) string {
+	if height <= 0 {
+		return ""
+	}
+	width = max(width, 0)
 	lines := strings.Split(s, "\n")
 	if len(lines) > height {
 		lines = lines[:height]

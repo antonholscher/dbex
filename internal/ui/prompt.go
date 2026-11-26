@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 
+	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -37,6 +38,7 @@ func newPrompt(kind promptKind, prefix, value string, target *tableView, history
 	ti.Cursor.Style = lipgloss.NewStyle().Foreground(cAccent2)
 	ti.SetValue(value)
 	ti.CursorEnd()
+	ti.Cursor.SetMode(cursor.CursorStatic)
 	ti.Focus()
 	if kind == promptWhere {
 		ti.Placeholder = "e.g. age > 30 AND name LIKE 'A%'"
@@ -124,5 +126,3 @@ func highlightSQL(s string) string {
 	}
 	return b.String()
 }
-
-func textinputBlink() tea.Cmd { return textinput.Blink }

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -318,12 +319,18 @@ func (c *Conn) Columns(ctx context.Context, t Table) ([]Column, error) {
 	return out, rows.Err()
 }
 
-// SelectQuery builds the SELECT statement used to browse a table.
-// It does not include LIMIT/OFFSET.
-func (c *Conn) SelectQuery(t Table, where, orderBy string, desc bool) string {
+// Subquery turns a SELECT statement into a FROM expression so it can be
+// filtered, sorted and paged like a table.
+func (c *Conn) Subquery(query string) string {
+	return "(" + query + ") AS dbex_q"
+}
+
+// SelectQuery builds the SELECT statement used to browse a relation. from is
+// a quoted table name or a Subquery. It does not include LIMIT/OFFSET.
+func (c *Conn) SelectQuery(from, where, orderBy string, desc bool) string {
 	var b strings.Builder
 	b.WriteString("SELECT * FROM ")
-	b.WriteString(c.QualifiedName(t))
+	b.WriteString(from)
 	if w := strings.TrimSpace(where); w != "" {
 		b.WriteString(" WHERE ")
 		b.WriteString(w)
@@ -339,12 +346,38 @@ func (c *Conn) SelectQuery(t Table, where, orderBy string, desc bool) string {
 }
 
 // CountQuery builds a COUNT(*) query matching SelectQuery.
-func (c *Conn) CountQuery(t Table, where string) string {
-	q := "SELECT count(*) FROM " + c.QualifiedName(t)
+func (c *Conn) CountQuery(from, where string) string {
+	q := "SELECT count(*) FROM " + from
 	if w := strings.TrimSpace(where); w != "" {
 		q += " WHERE " + w
 	}
 	return q
+}
+
+// IsSelect reports whether query is a statement that can be wrapped in a
+// subquery (and therefore filtered, sorted and paged).
+func IsSelect(query string) bool {
+	f := strings.ToLower(firstWord(query))
+	return f == "select" || f == "with" || f == "values" || f == "table"
+}
+
+// ReturnsRows reports whether query is expected to produce a result set.
+func ReturnsRows(query string) bool {
+	switch strings.ToLower(firstWord(query)) {
+	case "select", "with", "values", "table", "show", "pragma", "explain", "describe", "desc":
+		return true
+	}
+	return strings.Contains(strings.ToLower(query), "returning ")
+}
+
+func firstWord(s string) string {
+	s = strings.TrimLeft(s, " \t\r\n(")
+	for i, r := range s {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '(' || r == ';' {
+			return s[:i]
+		}
+	}
+	return s
 }
 
 // Page runs query with LIMIT/OFFSET appended and returns up to limit rows.
@@ -407,6 +440,11 @@ func (c *Conn) run(ctx context.Context, query string, maxRows int) (*Result, err
 		}
 		row := make([]Cell, len(cols))
 		for i, v := range vals {
+			if f, ok := v.(float64); ok && isFloat4(res.Types[i]) {
+				// Format single-precision values without float64 noise.
+				row[i] = Cell{Val: strconv.FormatFloat(f, 'g', -1, 32)}
+				continue
+			}
 			row[i] = toCell(v)
 		}
 		res.Rows = append(res.Rows, row)
@@ -446,6 +484,8 @@ func toCell(v any) Cell {
 		return Cell{Val: fmt.Sprint(x)}
 	}
 }
+
+func isFloat4(t string) bool { return t == "float4" || t == "float" }
 
 func formatTime(t time.Time) string {
 	if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0 {
