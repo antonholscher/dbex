@@ -3,6 +3,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -585,6 +586,12 @@ func (a *App) tableKey(v *tableView, msg tea.KeyMsg) tea.Cmd {
 		if c, ok := g.current(); ok {
 			return a.copy(c)
 		}
+	case "Y":
+		if g.cursor < len(g.rows) {
+			return a.copyText(rowJSON(g.cols, g.rows[g.cursor]), "row")
+		}
+	case "w":
+		g.toggleWide()
 	case "e":
 		// Open the current query in the SQL prompt for editing.
 		a.openPrompt(promptSQL, nil, v.query(a.conn))
@@ -602,12 +609,42 @@ func (a *App) reload(v *tableView) tea.Cmd {
 }
 
 func (a *App) copy(c db.Cell) tea.Cmd {
-	val := c.Val
 	if c.Null {
-		val = "NULL"
+		return a.copyText("NULL", "value")
 	}
-	termenv.NewOutput(os.Stdout).Copy(val)
-	return a.setFlash("copied "+strconv.Itoa(len(val))+" bytes to clipboard", false)
+	return a.copyText(c.Val, "value")
+}
+
+// copyText puts s on the system clipboard using OSC 52, which works in most
+// modern terminals (and over SSH).
+func (a *App) copyText(s, what string) tea.Cmd {
+	termenv.NewOutput(os.Stdout).Copy(s)
+	return a.setFlash(fmt.Sprintf("copied %s to clipboard (%d bytes)", what, len(s)), false)
+}
+
+// rowJSON renders a row as a JSON object, keeping column order.
+func rowJSON(cols []string, row []db.Cell) string {
+	var b strings.Builder
+	b.WriteString("{")
+	for i, c := range cols {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		k, _ := json.Marshal(c)
+		b.Write(k)
+		b.WriteString(": ")
+		switch {
+		case row[i].Null:
+			b.WriteString("null")
+		case json.Valid([]byte(row[i].Val)) && row[i].Val != "" && strings.TrimSpace(row[i].Val) == row[i].Val:
+			b.WriteString(row[i].Val) // numbers, booleans, JSON documents
+		default:
+			v, _ := json.Marshal(row[i].Val)
+			b.Write(v)
+		}
+	}
+	b.WriteString("}")
+	return b.String()
 }
 
 func (a *App) newRecordView(src *tableView, row int) *recordView {
@@ -655,6 +692,8 @@ func (a *App) recordKey(r *recordView, msg tea.KeyMsg) tea.Cmd {
 		if r.cursor < len(r.row) {
 			return a.copy(r.row[r.cursor])
 		}
+	case "Y":
+		return a.copyText(rowJSON(r.cols, r.row), "row")
 	}
 	return nil
 }
@@ -879,7 +918,8 @@ func renderHelp() string {
 			{"/", "filter with a WHERE clause"},
 			{"s", "sort by column (asc → desc → off)"},
 			{"enter", "show row details"},
-			{"y", "copy cell"},
+			{"y / Y", "copy cell / row as JSON"},
+			{"w", "widen / narrow column"},
 			{"e", "edit query as SQL"},
 			{"r", "refresh"},
 		}},

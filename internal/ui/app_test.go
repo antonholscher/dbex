@@ -28,7 +28,7 @@ func fixture(t *testing.T) *db.Conn {
 	}
 	for i := 1; i <= 1000; i++ {
 		status := []string{"paid", "shipped", "cancelled"}[i%3]
-		stmts = append(stmts, fmt.Sprintf(`INSERT INTO orders VALUES (%d, '%s', %d.5, '{"n": %d, "tags": ["a", "b"]}')`, i, status, i, i))
+		stmts = append(stmts, fmt.Sprintf(`INSERT INTO orders VALUES (%d, '%s', %d.5, '{"n": %d, "tags": ["a", "b"], "comment": "a fairly long piece of json text"}')`, i, status, i, i))
 	}
 	stmts = append(stmts, `INSERT INTO users VALUES (1, 'a@example.com'), (2, NULL)`)
 	tx, _ := raw.Begin()
@@ -400,5 +400,29 @@ func TestRenderSizes(t *testing.T) {
 			}
 		}
 		send(a, key("esc"), key("esc"))
+	}
+}
+
+func TestRowJSONAndWide(t *testing.T) {
+	got := rowJSON([]string{"id", "name", "meta", "note"}, []db.Cell{
+		{Val: "1"}, {Val: `Bob "B"`}, {Val: `{"a": 1}`}, {Null: true},
+	})
+	want := `{"id": 1, "name": "Bob \"B\"", "meta": {"a": 1}, "note": null}`
+	if got != want {
+		t.Fatalf("rowJSON = %s", got)
+	}
+
+	a := newApp(t)
+	v := openTable(t, a, "orders")
+	send(a, key("l"), key("l"), key("l"))
+	before := v.grid.colWidth(3, 120)
+	send(a, key("w"))
+	after := v.grid.colWidth(3, 120)
+	if after <= before {
+		t.Fatalf("w should widen the payload column: %d -> %d", before, after)
+	}
+	send(a, key("w"))
+	if v.grid.colWidth(3, 120) != before {
+		t.Fatal("w again should restore the width")
 	}
 }

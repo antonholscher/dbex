@@ -20,7 +20,9 @@ type grid struct {
 	types   []string
 	rows    [][]db.Cell
 	disp    [][]string // sanitised single-line display strings
-	widths  []int
+	widths  []int      // display width per column, capped at maxColWidth
+	full    []int      // uncapped content width per column
+	wide    map[int]bool
 	numeric []bool
 	boolean []bool
 
@@ -38,6 +40,7 @@ func (g *grid) setColumns(cols, types []string) {
 	g.rows = nil
 	g.disp = nil
 	g.widths = make([]int, len(cols))
+	g.full = make([]int, len(cols))
 	g.numeric = make([]bool, len(cols))
 	g.boolean = make([]bool, len(cols))
 	for i, c := range cols {
@@ -70,7 +73,9 @@ func (g *grid) appendRows(rows [][]db.Cell) {
 				d[i] = sanitize(c.Val)
 			}
 			if i < len(g.widths) {
-				if w := ansi.StringWidth(d[i]); w > g.widths[i] {
+				w := ansi.StringWidth(d[i])
+				g.full[i] = max(g.full[i], w)
+				if w > g.widths[i] {
 					g.widths[i] = min(w, maxColWidth)
 				}
 			}
@@ -185,7 +190,7 @@ func (g *grid) lastFullyVisible(from, width int) int {
 	x := g.gutterWidth()
 	last := from
 	for j := from; j < len(g.cols); j++ {
-		need := g.widths[j] + 3
+		need := g.colWidth(j, width) + 3
 		if x+need > width {
 			break
 		}
@@ -193,6 +198,22 @@ func (g *grid) lastFullyVisible(from, width int) int {
 		last = j
 	}
 	return last
+}
+
+// colWidth is the rendered width of column i on a screen of the given width.
+func (g *grid) colWidth(i, width int) int {
+	if g.wide[i] {
+		return max(g.widths[i], min(g.full[i], width-g.gutterWidth()-4))
+	}
+	return g.widths[i]
+}
+
+// toggleWide expands the current column to fit its content (or shrinks it back).
+func (g *grid) toggleWide() {
+	if g.wide == nil {
+		g.wide = map[int]bool{}
+	}
+	g.wide[g.col] = !g.wide[g.col]
 }
 
 func (g *grid) scrollCols(width int) {
@@ -224,7 +245,7 @@ func (g *grid) render(width, height int) string {
 	var vis []visCol
 	x := gw
 	for j := g.colOff; j < len(g.cols); j++ {
-		w := g.widths[j]
+		w := g.colWidth(j, width)
 		if x+w+3 > width {
 			if rem := width - x - 3; rem >= 3 {
 				vis = append(vis, visCol{j, rem})

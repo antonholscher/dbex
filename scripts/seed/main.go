@@ -2,6 +2,7 @@
 //
 //	go run ./scripts/seed -sqlite playground/shop.db
 //	go run ./scripts/seed -dsn postgres://localhost/dbex_playground
+//	go run ./scripts/seed -mysql 'user:pass@tcp(localhost:3306)/dbex_playground'
 package main
 
 import (
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
@@ -68,6 +70,7 @@ var (
 type seeder struct {
 	db  *sql.DB
 	pg  bool
+	my  bool
 	r   *rand.Rand
 	ctx context.Context
 }
@@ -75,6 +78,7 @@ type seeder struct {
 func main() {
 	sqlitePath := flag.String("sqlite", "", "path of SQLite file to (re)create")
 	dsn := flag.String("dsn", "", "postgres connection string to seed (tables are dropped and recreated)")
+	myDSN := flag.String("mysql", "", "mysql DSN (go-sql-driver format) to seed (tables are dropped and recreated)")
 	flag.Parse()
 
 	s := &seeder{r: rand.New(rand.NewPCG(42, 7)), ctx: context.Background()}
@@ -86,6 +90,9 @@ func main() {
 	case *dsn != "":
 		s.pg = true
 		s.db, err = sql.Open("pgx", *dsn)
+	case *myDSN != "":
+		s.my = true
+		s.db, err = sql.Open("mysql", *myDSN)
 	default:
 		flag.Usage()
 		os.Exit(2)
@@ -117,10 +124,16 @@ func (s *seeder) exec(q string, args ...any) {
 func (s *seeder) schema() {
 	ts := "TIMESTAMP"
 	json := "TEXT"
+	if s.my {
+		ts = "DATETIME"
+		json = "JSON"
+	}
 	if s.pg {
 		ts = "TIMESTAMPTZ"
 		json = "JSONB"
 		s.exec(`DROP SCHEMA IF EXISTS analytics CASCADE`)
+	}
+	if s.pg || s.my {
 		for _, t := range []string{"order_summary"} {
 			s.exec("DROP VIEW IF EXISTS " + t)
 		}
@@ -135,7 +148,7 @@ func (s *seeder) schema() {
 	)`)
 	s.exec(`CREATE TABLE users (
 		id INTEGER PRIMARY KEY,
-		email TEXT NOT NULL UNIQUE,
+		email VARCHAR(255) NOT NULL UNIQUE,
 		name TEXT NOT NULL,
 		country TEXT,
 		plan TEXT NOT NULL DEFAULT 'free',
@@ -146,7 +159,7 @@ func (s *seeder) schema() {
 	)`)
 	s.exec(`CREATE TABLE products (
 		id INTEGER PRIMARY KEY,
-		sku TEXT NOT NULL UNIQUE,
+		sku VARCHAR(64) NOT NULL UNIQUE,
 		name TEXT NOT NULL,
 		category_id INTEGER NOT NULL REFERENCES categories(id),
 		price NUMERIC(10,2) NOT NULL,
@@ -182,7 +195,7 @@ func (s *seeder) schema() {
 	s.exec(`CREATE TABLE events (
 		id INTEGER PRIMARY KEY,
 		user_id INTEGER REFERENCES users(id),
-		session_id TEXT NOT NULL,
+		session_id VARCHAR(16) NOT NULL,
 		kind TEXT NOT NULL,
 		path TEXT,
 		payload ` + json + `,
