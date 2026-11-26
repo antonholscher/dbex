@@ -3,10 +3,8 @@ package ui
 import (
 	"strings"
 
-	"github.com/charmbracelet/bubbles/cursor"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -32,24 +30,17 @@ type prompt struct {
 }
 
 func newPrompt(kind promptKind, prefix, value string, target *tableView, history []string) *prompt {
-	ti := textinput.New()
-	ti.Prompt = ""
-	ti.TextStyle = sText
-	ti.Cursor.Style = lipgloss.NewStyle().Foreground(cAccent2)
+	placeholder := "SELECT …"
+	if kind == promptWhere {
+		placeholder = "e.g. age > 30 AND name LIKE 'A%'"
+	}
+	ti := newInput(placeholder)
 	ti.SetValue(value)
 	ti.CursorEnd()
-	ti.Cursor.SetMode(cursor.CursorStatic)
-	ti.Focus()
-	if kind == promptWhere {
-		ti.Placeholder = "e.g. age > 30 AND name LIKE 'A%'"
-	} else {
-		ti.Placeholder = "SELECT …"
-	}
-	ti.PlaceholderStyle = sMuted
 	return &prompt{kind: kind, prefix: prefix, input: ti, target: target, history: history, histPos: len(history)}
 }
 
-func (p *prompt) update(msg tea.KeyMsg) tea.Cmd {
+func (p *prompt) update(msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "up":
 		if p.histPos > 0 {
@@ -97,7 +88,7 @@ func (p *prompt) render(width int) string {
 		pre = ""
 		avail = width - ansi.StringWidth(mark) - 1
 	}
-	p.input.Width = max(1, avail)
+	p.input.SetWidth(max(1, avail))
 	line := mark + pre + p.input.View()
 	if p.err != nil {
 		e := sError.Render("✗ " + strings.ReplaceAll(p.err.Error(), "\n", " "))
@@ -125,4 +116,20 @@ func highlightSQL(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// newInput returns a focused single-line text input in dbex's style.
+func newInput(placeholder string) textinput.Model {
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.Placeholder = placeholder
+	st := textinput.DefaultDarkStyles()
+	st.Focused.Text = sText
+	st.Focused.Placeholder = sMuted
+	st.Focused.Prompt = sText
+	st.Cursor.Color = cAccent2
+	st.Cursor.Blink = false
+	ti.SetStyles(st)
+	ti.Focus()
+	return ti
 }

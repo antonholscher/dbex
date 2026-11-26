@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/antonholscher/dbex/internal/db"
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -80,33 +80,45 @@ func send(a *App, msgs ...tea.Msg) {
 	}
 }
 
+// key builds a key press from its string form, e.g. "enter", "ctrl+p",
+// "alt+2" or "j".
 func key(s string) tea.Msg {
-	switch s {
-	case "enter":
-		return tea.KeyMsg{Type: tea.KeyEnter}
-	case "esc":
-		return tea.KeyMsg{Type: tea.KeyEsc}
-	case "ctrl+p":
-		return tea.KeyMsg{Type: tea.KeyCtrlP}
-	case "ctrl+t":
-		return tea.KeyMsg{Type: tea.KeyCtrlT}
-	case "ctrl+w":
-		return tea.KeyMsg{Type: tea.KeyCtrlW}
-	case "ctrl+u":
-		return tea.KeyMsg{Type: tea.KeyCtrlU}
-	case "tab":
-		return tea.KeyMsg{Type: tea.KeyTab}
-	case "down":
-		return tea.KeyMsg{Type: tea.KeyDown}
-	case "up":
-		return tea.KeyMsg{Type: tea.KeyUp}
+	var mod tea.KeyMod
+	for {
+		switch {
+		case strings.HasPrefix(s, "ctrl+") && len(s) > 5:
+			mod |= tea.ModCtrl
+			s = s[5:]
+			continue
+		case strings.HasPrefix(s, "alt+") && len(s) > 4:
+			mod |= tea.ModAlt
+			s = s[4:]
+			continue
+		case strings.HasPrefix(s, "shift+") && len(s) > 6:
+			mod |= tea.ModShift
+			s = s[6:]
+			continue
+		}
+		break
 	}
-	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
+	special := map[string]rune{
+		"enter": tea.KeyEnter, "esc": tea.KeyEscape, "tab": tea.KeyTab, "up": tea.KeyUp,
+		"down": tea.KeyDown, "left": tea.KeyLeft, "right": tea.KeyRight, "backspace": tea.KeyBackspace,
+		"space": tea.KeySpace, "pgdown": tea.KeyPgDown, "pgup": tea.KeyPgUp,
+	}
+	if code, ok := special[s]; ok {
+		return tea.KeyPressMsg{Code: code, Mod: mod}
+	}
+	r := []rune(s)[0]
+	if mod != 0 {
+		return tea.KeyPressMsg{Code: r, Mod: mod}
+	}
+	return tea.KeyPressMsg{Code: r, Text: s}
 }
 
 func typeText(a *App, s string) {
 	for _, r := range s {
-		send(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		send(a, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 }
 
@@ -131,7 +143,7 @@ func topTable(t *testing.T, a *App) *tableView {
 	return v
 }
 
-func screen(a *App) string { return ansi.Strip(a.View()) }
+func screen(a *App) string { return ansi.Strip(a.render()) }
 
 func openTable(t *testing.T, a *App, query string) *tableView {
 	t.Helper()
@@ -275,7 +287,7 @@ func TestTabs(t *testing.T) {
 	if a.active != 0 || topTable(t, a).name != "orders" {
 		t.Fatal("tab should switch to the first tab")
 	}
-	send(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2"), Alt: true})
+	send(a, key("alt+2"))
 	if a.active != 1 {
 		t.Fatal("alt+2 should switch to the second tab")
 	}
@@ -393,7 +405,7 @@ func TestRenderSizes(t *testing.T) {
 			func() { send(a, key("esc"), key("enter")) },
 		} {
 			state()
-			out := a.View()
+			out := a.render()
 			lines := strings.Split(out, "\n")
 			if len(lines) > sz[1] && sz[1] >= 5 {
 				t.Errorf("%dx%d: %d lines rendered", sz[0], sz[1], len(lines))

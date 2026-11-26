@@ -5,16 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/antonholscher/dbex/internal/db"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 const pageSize = 200
@@ -223,8 +221,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return a, a.handleKey(msg)
+
+	case tea.PasteMsg:
+		return a, a.handlePaste(msg)
 	}
 	return a, nil
 }
@@ -384,7 +385,7 @@ func addHistory(h []string, s string) []string {
 // ---------------------------------------------------------------------------
 // keys
 
-func (a *App) handleKey(msg tea.KeyMsg) tea.Cmd {
+func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	k := msg.String()
 	if k == "ctrl+c" {
 		return tea.Quit
@@ -395,12 +396,12 @@ func (a *App) handleKey(msg tea.KeyMsg) tea.Cmd {
 	if a.prompt != nil {
 		return a.promptKey(msg)
 	}
-	if msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && !msg.Paste {
+	if rs := []rune(msg.Text); len(rs) > 1 && msg.Mod == 0 {
 		// Fast typing / key repeat can deliver several runes in one message;
 		// handle them as individual key presses.
 		var cmds []tea.Cmd
-		for _, r := range msg.Runes {
-			cmds = append(cmds, a.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: msg.Alt}))
+		for _, r := range rs {
+			cmds = append(cmds, a.handleKey(tea.KeyPressMsg{Code: r, Text: string(r)}))
 		}
 		return tea.Batch(cmds...)
 	}
@@ -463,7 +464,7 @@ func (a *App) handleKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-func (a *App) finderKey(msg tea.KeyMsg) tea.Cmd {
+func (a *App) finderKey(msg tea.KeyPressMsg) tea.Cmd {
 	f := a.finder
 	switch msg.String() {
 	case "esc":
@@ -484,7 +485,7 @@ func (a *App) finderKey(msg tea.KeyMsg) tea.Cmd {
 	return tea.Batch(cmd, a.previewCmd())
 }
 
-func (a *App) promptKey(msg tea.KeyMsg) tea.Cmd {
+func (a *App) promptKey(msg tea.KeyPressMsg) tea.Cmd {
 	p := a.prompt
 	switch msg.String() {
 	case "esc":
@@ -528,7 +529,7 @@ func (a *App) maybeLoadMore(v *tableView) tea.Cmd {
 	return nil
 }
 
-func (a *App) tableKey(v *tableView, msg tea.KeyMsg) tea.Cmd {
+func (a *App) tableKey(v *tableView, msg tea.KeyPressMsg) tea.Cmd {
 	w, h := a.bodySize()
 	g := &v.grid
 	page := max(1, g.bodyHeight(h)-1)
@@ -543,7 +544,7 @@ func (a *App) tableKey(v *tableView, msg tea.KeyMsg) tea.Cmd {
 		g.moveCol(1, w)
 	case "pgup", "ctrl+u", "ctrl+b":
 		g.moveRow(-page, h)
-	case "pgdown", "ctrl+d", "ctrl+f", " ":
+	case "pgdown", "ctrl+d", "ctrl+f", "space":
 		g.moveRow(page, h)
 	case "home", "g":
 		g.moveRow(-len(g.rows), h)
@@ -618,8 +619,8 @@ func (a *App) copy(c db.Cell) tea.Cmd {
 // copyText puts s on the system clipboard using OSC 52, which works in most
 // modern terminals (and over SSH).
 func (a *App) copyText(s, what string) tea.Cmd {
-	termenv.NewOutput(os.Stdout).Copy(s)
-	return a.setFlash(fmt.Sprintf("copied %s to clipboard (%d bytes)", what, len(s)), false)
+	return tea.Batch(tea.SetClipboard(s),
+		a.setFlash(fmt.Sprintf("copied %s to clipboard (%d bytes)", what, len(s)), false))
 }
 
 // rowJSON renders a row as a JSON object, keeping column order.
@@ -658,7 +659,7 @@ func (a *App) newRecordView(src *tableView, row int) *recordView {
 	}
 }
 
-func (a *App) recordKey(r *recordView, msg tea.KeyMsg) tea.Cmd {
+func (a *App) recordKey(r *recordView, msg tea.KeyPressMsg) tea.Cmd {
 	w, h := a.bodySize()
 	switch msg.String() {
 	case "up", "k":
@@ -667,7 +668,7 @@ func (a *App) recordKey(r *recordView, msg tea.KeyMsg) tea.Cmd {
 		r.move(1, w, h)
 	case "pgup", "ctrl+u":
 		r.move(-10, w, h)
-	case "pgdown", "ctrl+d", " ":
+	case "pgdown", "ctrl+d", "space":
 		r.move(10, w, h)
 	case "home", "g":
 		r.move(-len(r.cols), w, h)
@@ -701,7 +702,14 @@ func (a *App) recordKey(r *recordView, msg tea.KeyMsg) tea.Cmd {
 // ---------------------------------------------------------------------------
 // rendering
 
-func (a *App) View() string {
+func (a *App) View() tea.View {
+	v := tea.NewView(a.render())
+	v.AltScreen = true
+	v.WindowTitle = "dbex · " + a.conn.Label
+	return v
+}
+
+func (a *App) render() string {
 	if a.width == 0 {
 		return ""
 	}
@@ -972,4 +980,18 @@ func overlayCenter(bg, fg string, width, height int) string {
 		bgLines[row] = left + "\x1b[0m" + fl + "\x1b[0m" + right
 	}
 	return strings.Join(bgLines, "\n")
+}
+
+// handlePaste forwards bracketed paste to whichever text input is open.
+func (a *App) handlePaste(msg tea.PasteMsg) tea.Cmd {
+	var cmd tea.Cmd
+	switch {
+	case a.finder != nil:
+		a.finder.input, cmd = a.finder.input.Update(msg)
+		a.finder.refilter()
+		return tea.Batch(cmd, a.previewCmd())
+	case a.prompt != nil:
+		a.prompt.input, cmd = a.prompt.input.Update(msg)
+	}
+	return cmd
 }

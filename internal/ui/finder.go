@@ -5,10 +5,9 @@ import (
 	"strings"
 
 	"github.com/antonholscher/dbex/internal/db"
-	"github.com/charmbracelet/bubbles/cursor"
-	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/sahilm/fuzzy"
 )
@@ -30,14 +29,7 @@ type finder struct {
 }
 
 func newFinder(c *db.Conn, tables []db.Table, newTab bool) *finder {
-	ti := textinput.New()
-	ti.Prompt = ""
-	ti.Placeholder = "search tables…"
-	ti.PlaceholderStyle = sMuted
-	ti.TextStyle = sText
-	ti.Cursor.Style = lipgloss.NewStyle().Foreground(cAccent2)
-	ti.Cursor.SetMode(cursor.CursorStatic)
-	ti.Focus()
+	ti := newInput("search tables…")
 	f := &finder{input: ti, newTab: newTab}
 	f.setTables(c, tables)
 	return f
@@ -83,7 +75,7 @@ func (f *finder) move(delta int) {
 }
 
 // update handles a key; it reports whether the key was consumed by the input.
-func (f *finder) update(msg tea.KeyMsg) tea.Cmd {
+func (f *finder) update(msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "up", "ctrl+k", "ctrl+p":
 		f.move(-1)
@@ -125,7 +117,7 @@ func (f *finder) render(sw, sh int, loading bool, preview func(db.Table, int, in
 
 	// Header: prompt + counter.
 	counter := sMuted.Render(fmt.Sprintf("%d/%d", len(f.matches), len(f.tables)))
-	f.input.Width = max(5, listW-4-ansi.StringWidth(counter))
+	f.input.SetWidth(max(5, listW-4-ansi.StringWidth(counter)))
 	prompt := sPromptMark.Render("❯ ") + f.input.View()
 	header := prompt + strings.Repeat(" ", max(1, listW-ansi.StringWidth(prompt)-ansi.StringWidth(counter))) + counter
 	header = padBlock(header, listW, 1)

@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/antonholscher/dbex/internal/db"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 

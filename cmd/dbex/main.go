@@ -12,7 +12,7 @@ import (
 
 	"github.com/antonholscher/dbex/internal/db"
 	"github.com/antonholscher/dbex/internal/ui"
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 var version = "dev"
@@ -60,7 +60,7 @@ func main() {
 	}
 	defer conn.Close()
 
-	p := tea.NewProgram(ui.New(conn), tea.WithAltScreen())
+	p := tea.NewProgram(ui.New(conn))
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "dbex:", err)
 		os.Exit(1)

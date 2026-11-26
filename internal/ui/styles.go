@@ -1,6 +1,6 @@
 package ui
 
-import "github.com/charmbracelet/lipgloss"
+import "charm.land/lipgloss/v2"
 
 // Palette. Chosen to read well on dark terminals while degrading gracefully on
 // 256-colour ones.
