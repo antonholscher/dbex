@@ -38,6 +38,9 @@ func (a *App) render() string {
 	switch {
 	case a.finder != nil:
 		var preview func(idx, w, h int) string
+		if a.finder.kind == finderJoins {
+			preview = a.renderJoinPreview
+		}
 		if a.finder.kind == finderTables {
 			preview = func(idx, w, h int) string {
 				if idx >= len(a.tables) {
@@ -46,7 +49,8 @@ func (a *App) render() string {
 				return a.renderPreview(a.tables[idx], w, h)
 			}
 		}
-		fb := a.finder.render(a.width, a.height, a.finder.kind == finderTables && a.tables == nil, preview)
+		loading := (a.finder.kind == finderTables && a.tables == nil) || (a.finder.kind == finderJoins && !a.fksLoaded)
+		fb := a.finder.render(a.width, a.height, loading, preview)
 		screen = overlayCenter(dim(screen), fb, a.width, a.height)
 	case a.editor != nil:
 		screen = overlayCenter(dim(screen), a.editor.render(a.width, a.height), a.width, a.height)
@@ -188,6 +192,8 @@ func keyHints(pairs ...string) string {
 func (a *App) renderKeys(top view) string {
 	var s string
 	switch {
+	case a.finder != nil && a.finder.kind == finderJoins:
+		s = keyHints("↑↓", "select", "enter", "join", "tab", "inner / left / right / full", "esc", "cancel")
 	case a.finder != nil && a.finder.kind == finderColumns:
 		s = keyHints("↑↓", "select", "enter", "jump", "tab", "show / hide", "esc", "close")
 	case a.finder != nil:
@@ -291,6 +297,7 @@ func helpColumns() [][]helpSection {
 				{"H / L", "move column left / right (shift+←→)"},
 				{"V", "hide column"},
 				{"C", "columns: jump to, show / hide"},
+				{"J / ctrl+shift+p", "join a table by foreign key"},
 				{"space", "pin / unpin row (shift+space)"},
 				{"e", "edit query as SQL"},
 				{"r", "refresh"},

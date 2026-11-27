@@ -144,7 +144,8 @@ func (s *seeder) schema() {
 	s.exec(`CREATE TABLE categories (
 		id INTEGER PRIMARY KEY,
 		name TEXT NOT NULL,
-		parent_id INTEGER REFERENCES categories(id)
+		parent_id INTEGER,
+		FOREIGN KEY (parent_id) REFERENCES categories(id)
 	)`)
 	s.exec(`CREATE TABLE users (
 		id INTEGER PRIMARY KEY,
@@ -161,40 +162,46 @@ func (s *seeder) schema() {
 		id INTEGER PRIMARY KEY,
 		sku VARCHAR(64) NOT NULL UNIQUE,
 		name TEXT NOT NULL,
-		category_id INTEGER NOT NULL REFERENCES categories(id),
+		category_id INTEGER NOT NULL,
 		price NUMERIC(10,2) NOT NULL,
 		stock INTEGER NOT NULL,
 		weight_kg REAL,
-		description TEXT
+		description TEXT,
+		FOREIGN KEY (category_id) REFERENCES categories(id)
 	)`)
 	s.exec(`CREATE TABLE orders (
 		id INTEGER PRIMARY KEY,
-		user_id INTEGER NOT NULL REFERENCES users(id),
+		user_id INTEGER NOT NULL,
 		status TEXT NOT NULL,
 		created_at ` + ts + ` NOT NULL,
 		shipped_at ` + ts + `,
 		shipping_country TEXT,
-		total NUMERIC(10,2) NOT NULL DEFAULT 0
+		total NUMERIC(10,2) NOT NULL DEFAULT 0,
+		FOREIGN KEY (user_id) REFERENCES users(id)
 	)`)
 	s.exec(`CREATE TABLE order_items (
-		order_id INTEGER NOT NULL REFERENCES orders(id),
-		product_id INTEGER NOT NULL REFERENCES products(id),
+		order_id INTEGER NOT NULL,
+		product_id INTEGER NOT NULL,
 		quantity INTEGER NOT NULL,
 		unit_price NUMERIC(10,2) NOT NULL,
-		PRIMARY KEY (order_id, product_id)
+		PRIMARY KEY (order_id, product_id),
+		FOREIGN KEY (order_id) REFERENCES orders(id),
+		FOREIGN KEY (product_id) REFERENCES products(id)
 	)`)
 	s.exec(`CREATE TABLE reviews (
 		id INTEGER PRIMARY KEY,
-		product_id INTEGER NOT NULL REFERENCES products(id),
-		user_id INTEGER NOT NULL REFERENCES users(id),
+		product_id INTEGER NOT NULL,
+		user_id INTEGER NOT NULL,
 		rating INTEGER NOT NULL,
 		title TEXT,
 		body TEXT,
-		created_at ` + ts + ` NOT NULL
+		created_at ` + ts + ` NOT NULL,
+		FOREIGN KEY (product_id) REFERENCES products(id),
+		FOREIGN KEY (user_id) REFERENCES users(id)
 	)`)
 	s.exec(`CREATE TABLE events (
 		id INTEGER PRIMARY KEY,
-		user_id INTEGER REFERENCES users(id),
+		user_id INTEGER,
 		session_id VARCHAR(16) NOT NULL,
 		kind TEXT NOT NULL,
 		path TEXT,
@@ -202,7 +209,8 @@ func (s *seeder) schema() {
 		ip TEXT,
 		user_agent TEXT,
 		duration_ms INTEGER,
-		occurred_at ` + ts + ` NOT NULL
+		occurred_at ` + ts + ` NOT NULL,
+		FOREIGN KEY (user_id) REFERENCES users(id)
 	)`)
 	s.exec(`CREATE VIEW order_summary AS
 		SELECT o.id AS order_id, u.email, o.status, count(oi.product_id) AS items,

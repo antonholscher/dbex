@@ -48,6 +48,9 @@ type App struct {
 	width, height int
 
 	colCache   map[string]*colEntry
+	fks        []db.ForeignKey
+	fksErr     error
+	fksLoaded  bool
 	whereHist  []string
 	searchHist []string
 	sqlHist    []string
@@ -200,7 +203,9 @@ func (a *App) setFlash(msg string, isErr bool) tea.Cmd {
 // ---------------------------------------------------------------------------
 // tea.Model
 
-func (a *App) Init() tea.Cmd { return tea.Batch(a.loadTables(), a.loadAllColumns()) }
+func (a *App) Init() tea.Cmd {
+	return tea.Batch(a.loadTables(), a.loadAllColumns(), a.loadForeignKeys())
+}
 
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -220,6 +225,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case columnsMsg:
 		a.colCache[msg.key] = &colEntry{cols: msg.cols, err: msg.err}
+		return a, nil
+
+	case fksMsg:
+		a.handleFKs(msg)
 		return a, nil
 
 	case allColumnsMsg:

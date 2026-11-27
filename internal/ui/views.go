@@ -29,6 +29,8 @@ type tableView struct {
 	where    string
 	rawSQL   string
 
+	join *joinSpec // set for foreign-key join results (rawSQL is its SQL)
+
 	// Quick search: rows where any of searchCols contains search.
 	search     string
 	searchCols []string
@@ -64,7 +66,7 @@ type promptOrigin struct {
 
 func (v *tableView) title() string {
 	name := v.name
-	if !v.hasTable {
+	if !v.hasTable && v.join == nil {
 		name = "query"
 	}
 	if v.search != "" {
@@ -106,6 +108,9 @@ func (v *tableView) execQuery(c *db.Conn) string {
 // displayQuery is the query shown in the status bar. The (long) generated
 // search condition is left out; the search term is shown separately.
 func (v *tableView) displayQuery(c *db.Conn) string {
+	if v.join != nil && v.where == "" && v.grid.sortCol == "" {
+		return v.join.display(c)
+	}
 	if !v.hasTable && (!v.filterable() || (v.where == "" && v.grid.sortCol == "")) {
 		return v.rawSQL
 	}

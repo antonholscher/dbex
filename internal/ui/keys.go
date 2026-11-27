@@ -138,6 +138,13 @@ func (a *App) finderKey(msg tea.KeyPressMsg) tea.Cmd {
 			a.closeTab()
 		}
 		return nil
+	}
+	if f.kind == finderJoins {
+		if cmd, ok := a.joinFinderKey(msg.String()); ok {
+			return cmd
+		}
+	}
+	switch msg.String() {
 	case "enter":
 		i, ok := f.selected()
 		if !ok {
@@ -332,6 +339,8 @@ func (a *App) tableKey(v *tableView, k string) tea.Cmd {
 		}
 		g.scrollCols(w)
 		return a.setFlash(fmt.Sprintf("column hidden — %d hidden, press C to show", len(g.cols)-len(g.vis)), false)
+	case "ctrl+shift+p", "J", "shift+j":
+		return a.openJoinFinder(v)
 	case "C", "shift+c":
 		if len(g.cols) == 0 {
 			return nil
@@ -455,7 +464,7 @@ func (a *App) tableKey(v *tableView, k string) tea.Cmd {
 	case "e":
 		// Open the current query in the SQL editor.
 		q := v.displayQuery(a.conn)
-		if v.search != "" {
+		if v.search != "" || v.join != nil {
 			q = v.execQuery(a.conn)
 		}
 		a.openEditor(q)
@@ -539,7 +548,7 @@ func rowJSON(cols []string, row []db.Cell) string {
 
 func (a *App) newRecordView(src *tableView, row int) *recordView {
 	name := src.name
-	if !src.hasTable {
+	if !src.hasTable && src.join == nil {
 		name = "row"
 	}
 	return &recordView{

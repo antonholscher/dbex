@@ -23,7 +23,7 @@ func fixture(t *testing.T) *db.Conn {
 	}
 	stmts := []string{
 		`CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT, total REAL, payload TEXT)`,
-		`CREATE TABLE order_items (order_id INTEGER, sku TEXT)`,
+		`CREATE TABLE order_items (order_id INTEGER REFERENCES orders(id), sku TEXT, user_id INTEGER REFERENCES users(id))`,
 		`CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)`,
 	}
 	for i := 1; i <= 1000; i++ {
@@ -31,6 +31,9 @@ func fixture(t *testing.T) *db.Conn {
 		stmts = append(stmts, fmt.Sprintf(`INSERT INTO orders VALUES (%d, '%s', %d.5, '{"n": %d, "tags": ["a", "b"], "comment": "a fairly long piece of json text"}')`, i, status, i, i))
 	}
 	stmts = append(stmts, `INSERT INTO users VALUES (1, 'a@example.com'), (2, NULL)`)
+	for i := 1; i <= 10; i++ { // two items for each of the first ten orders
+		stmts = append(stmts, fmt.Sprintf(`INSERT INTO order_items VALUES (%d, 'SKU-%d-A', 1), (%d, 'SKU-%d-B', 2)`, i, i, i, i))
+	}
 	tx, _ := raw.Begin()
 	for _, s := range stmts {
 		if _, err := tx.Exec(s); err != nil {
@@ -912,5 +915,128 @@ func TestPinRows(t *testing.T) {
 	send(a, key("enter"))
 	if len(topTable(t, a).grid.pins) != 0 {
 		t.Fatal("pins are per relation")
+	}
+}
+
+func TestForeignKeyJoins(t *testing.T) {
+	a := newApp(t)
+	orders := openTable(t, a, "orders")
+
+	send(a, key("J"))
+	if a.finder == nil || a.finder.kind != finderJoins {
+		t.Fatal("J opens the join finder")
+	}
+	if len(a.finder.items) != 1 || a.finder.items[0].name != "order_items" ||
+		!strings.Contains(a.finder.items[0].tag, "← orders.id = order_items.order_id") {
+		t.Fatalf("candidates: %+v", a.finder.items)
+	}
+	if !strings.Contains(screen(a), "join · INNER") {
+		t.Fatal("join type shown in the title")
+	}
+	send(a, key("enter"))
+	j := topTable(t, a)
+	if j.join == nil || j.err != nil || len(j.grid.rows) != 20 {
+		t.Fatalf("inner join: rows=%d err=%v", len(j.grid.rows), j.err)
+	}
+	wantCols := "id,status,total,payload,order_items.order_id,order_items.sku,order_items.user_id"
+	if got := strings.Join(j.grid.cols, ","); got != wantCols {
+		t.Fatalf("columns: %s", got)
+	}
+	sc := screen(a)
+	if !strings.Contains(sc, "SELECT * FROM orders INNER JOIN order_items ON orders.id = order_items.order_id") ||
+		!strings.Contains(sc, "orders+order_items") {
+		t.Fatalf("status/tab should show the join:\n%s", sc)
+	}
+
+	// Join results can be searched and sorted like any other result.
+	send(a, key("/"))
+	typeText(a, "SKU-3-")
+	send(a, key("enter"))
+	if s := topTable(t, a); len(s.grid.rows) != 2 || s.err != nil {
+		t.Fatalf("search on join: %d rows, %v", len(s.grid.rows), s.err)
+	}
+	send(a, key("esc"))
+	send(a, key("$"), key("s"), key("s"))
+	if j.err != nil || j.grid.sortCol != "order_items.user_id" {
+		t.Fatalf("sort on joined column: %v", j.err)
+	}
+
+	// Chain: from orders+order_items, the users table is now reachable.
+	send(a, key("J"))
+	if len(a.finder.items) != 1 || a.finder.items[0].name != "users" ||
+		!strings.Contains(a.finder.items[0].tag, "→ order_items.user_id = users.id") {
+		t.Fatalf("chained candidates: %+v", a.finder.items)
+	}
+	send(a, key("enter"))
+	c := topTable(t, a)
+	if len(c.grid.rows) != 20 || !strings.HasSuffix(strings.Join(c.grid.cols, ","), "users.id,users.email") {
+		t.Fatalf("chained join: rows=%d cols=%v err=%v", len(c.grid.rows), c.grid.cols, c.err)
+	}
+	// e opens the real SQL (with the renamed columns) in the editor.
+	send(a, key("e"))
+	if !strings.Contains(a.editor.value(), `"users"."email" AS "users.email"`) {
+		t.Fatalf("editor SQL: %s", a.editor.value())
+	}
+	send(a, key("esc"), key("esc"), key("esc"))
+	if top(a) != orders {
+		t.Fatal("esc steps back through the joins")
+	}
+
+	// tab cycles the join type: LEFT keeps orders without items.
+	send(a, key("J"), key("tab"))
+	if !strings.Contains(screen(a), "join · LEFT") {
+		t.Fatal("tab switches to LEFT")
+	}
+	send(a, key("enter"))
+	l := topTable(t, a)
+	if l.err != nil || l.total != 1010 {
+		t.Fatalf("left join total = %d (%v)", l.total, l.err)
+	}
+	if !strings.Contains(screen(a), "LEFT JOIN order_items") {
+		t.Fatal("status shows LEFT JOIN")
+	}
+	send(a, key("esc"))
+
+	// The current filter applies to the base table before joining.
+	send(a, key("ctrl+g"))
+	typeText(a, "id <= 3")
+	send(a, key("enter"))
+	send(a, key("J"), key("enter"))
+	f := topTable(t, a)
+	if f.err != nil || len(f.grid.rows) != 6 || !strings.Contains(screen(a), "(orders WHERE id <= 3) orders") {
+		t.Fatalf("filtered join: %d rows, %v", len(f.grid.rows), f.err)
+	}
+
+	// RIGHT and FULL OUTER work too.
+	for _, kind := range []string{"RIGHT", "FULL OUTER"} {
+		send(a, key("esc"), key("esc"))
+		send(a, key("J"))
+		for !strings.Contains(screen(a), "join · "+kind) {
+			send(a, key("tab"))
+		}
+		send(a, key("enter"))
+		if v := topTable(t, a); v.err != nil || v.join.steps[0].kind != kind {
+			t.Fatalf("%s join: %v", kind, v.err)
+		}
+		send(a, key("ctrl+g"))
+		typeText(a, "id <= 3")
+		send(a, key("enter"))
+	}
+}
+
+func TestJoinUnavailable(t *testing.T) {
+	a := newApp(t)
+	send(a, key("ctrl+e"))
+	typeText(a, "SELECT 1 AS x")
+	send(a, key("ctrl+r"))
+	send(a, key("J"))
+	if a.finder != nil || !strings.Contains(screen(a), "joins start from a table") {
+		t.Fatal("joins need a table")
+	}
+	send(a, key("esc"))
+	openTable(t, a, "users")
+	send(a, key("J"))
+	if a.finder == nil || a.finder.items[0].name != "order_items" {
+		t.Fatal("users is referenced by order_items")
 	}
 }

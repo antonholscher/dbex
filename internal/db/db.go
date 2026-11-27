@@ -322,6 +322,97 @@ func (c *Conn) Columns(ctx context.Context, t Table) ([]Column, error) {
 	return out, rows.Err()
 }
 
+// ForeignKey is a foreign key constraint: Table(Columns) references
+// RefTable(RefColumns).
+type ForeignKey struct {
+	Name       string
+	Table      Table
+	Columns    []string
+	RefTable   Table
+	RefColumns []string
+}
+
+// ForeignKeys lists every foreign key in the database in one round trip.
+func (c *Conn) ForeignKeys(ctx context.Context) ([]ForeignKey, error) {
+	const sep = "\x1f"
+	var q string
+	switch c.Kind {
+	case Postgres:
+		q = `SELECT con.conname, ns.nspname, cl.relname, fns.nspname, fcl.relname,
+		       string_agg(a.attname, E'\x1f' ORDER BY k.ord),
+		       string_agg(fa.attname, E'\x1f' ORDER BY k.ord)
+		     FROM pg_constraint con
+		     JOIN pg_class cl ON cl.oid = con.conrelid
+		     JOIN pg_namespace ns ON ns.oid = cl.relnamespace
+		     JOIN pg_class fcl ON fcl.oid = con.confrelid
+		     JOIN pg_namespace fns ON fns.oid = fcl.relnamespace
+		     CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(col, fcol, ord)
+		     JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.col
+		     JOIN pg_attribute fa ON fa.attrelid = con.confrelid AND fa.attnum = k.fcol
+		     WHERE con.contype = 'f'
+		     GROUP BY con.oid, con.conname, ns.nspname, cl.relname, fns.nspname, fcl.relname
+		     ORDER BY ns.nspname, cl.relname, con.conname`
+	case SQLite:
+		// "to" is NULL when the key references the primary key implicitly;
+		// that is resolved below.
+		q = `SELECT 'fk_' || m.name || '_' || p.id, 'main', m.name, 'main', p."table",
+		       group_concat(p."from", char(31)), group_concat(COALESCE(p."to", ''), char(31))
+		     FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) p
+		     WHERE m.type = 'table'
+		     GROUP BY m.name, p.id
+		     ORDER BY m.name, p.id`
+	case MySQL:
+		q = `SELECT constraint_name, table_schema, table_name, referenced_table_schema, referenced_table_name,
+		       GROUP_CONCAT(column_name ORDER BY ordinal_position SEPARATOR 0x1f),
+		       GROUP_CONCAT(referenced_column_name ORDER BY ordinal_position SEPARATOR 0x1f)
+		     FROM information_schema.key_column_usage
+		     WHERE referenced_table_name IS NOT NULL
+		       AND table_schema NOT IN ('mysql','information_schema','performance_schema','sys')
+		       AND (DATABASE() IS NULL OR table_schema = DATABASE())
+		     GROUP BY constraint_name, table_schema, table_name, referenced_table_schema, referenced_table_name
+		     ORDER BY table_schema, table_name, constraint_name`
+	}
+	rows, err := c.DB.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ForeignKey
+	for rows.Next() {
+		var fk ForeignKey
+		var cols, refCols string
+		if err := rows.Scan(&fk.Name, &fk.Table.Schema, &fk.Table.Name, &fk.RefTable.Schema, &fk.RefTable.Name, &cols, &refCols); err != nil {
+			return nil, err
+		}
+		fk.Columns = strings.Split(cols, sep)
+		fk.RefColumns = strings.Split(refCols, sep)
+		out = append(out, fk)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if c.Kind == SQLite {
+		// Resolve implicit references to the primary key.
+		for i := range out {
+			fk := &out[i]
+			if strings.Join(fk.RefColumns, "") != "" {
+				continue
+			}
+			cols, err := c.Columns(ctx, fk.RefTable)
+			if err != nil {
+				return nil, err
+			}
+			fk.RefColumns = fk.RefColumns[:0]
+			for _, col := range cols {
+				if col.PK {
+					fk.RefColumns = append(fk.RefColumns, col.Name)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
 // AllColumns describes the columns of every table in one round trip, keyed
 // by Table.Key. Used for completion and previews.
 func (c *Conn) AllColumns(ctx context.Context) (map[string][]Column, error) {

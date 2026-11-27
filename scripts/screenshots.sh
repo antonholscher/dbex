@@ -33,6 +33,12 @@ $t keys s C-t; $t text s reviews; $t keys s Enter
 $t keys s j j l l l l l Enter
 $t shot s docs/record.png
 
+# Foreign-key join finder.
+$t keys s C-w C-t; $t text s orders; $t keys s Enter
+$t keys s J
+$t shot s docs/join.png
+$t keys s Escape
+
 # Quick search.
 $t keys s C-w C-t; $t text s users; $t keys s Enter
 $t keys s /; $t text s berg; $t keys s Enter; $t keys s n

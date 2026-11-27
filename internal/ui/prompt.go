@@ -103,10 +103,18 @@ func (p *prompt) render(width int) string {
 var sqlKeywords = map[string]bool{
 	"SELECT": true, "FROM": true, "WHERE": true, "ORDER": true, "BY": true, "DESC": true,
 	"LIMIT": true, "OFFSET": true, "AND": true, "OR": true, "NOT": true, "COUNT": true,
+	"JOIN": true, "INNER": true, "LEFT": true, "RIGHT": true, "FULL": true, "OUTER": true, "ON": true,
 }
 
 // highlightSQL lightly colours SQL keywords for status lines.
 func highlightSQL(s string) string {
+	if strings.Contains(s, "\n") {
+		lines := strings.Split(s, "\n")
+		for i, l := range lines {
+			lines[i] = highlightSQL(l)
+		}
+		return strings.Join(lines, "\n")
+	}
 	var b strings.Builder
 	for i, w := range strings.Split(s, " ") {
 		if i > 0 {

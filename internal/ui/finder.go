@@ -16,6 +16,7 @@ type finderKind int
 const (
 	finderTables  finderKind = iota // ctrl+p: open a table
 	finderColumns                   // C: jump to / show / hide columns
+	finderJoins                     // ctrl+shift+p / J: foreign-key joins
 )
 
 // finderItem is one entry in a finder list.
@@ -45,6 +46,11 @@ type finder struct {
 
 	target *tableView // finderColumns: the view whose columns are listed
 	colIdx []int      // finderColumns: data column index of each item
+
+	joinSrc   *tableView      // finderJoins: the view being joined from
+	joinSpec  *joinSpec       // finderJoins: the join chain so far
+	joinCands []joinCandidate // finderJoins: one per item
+	joinKind  int             // finderJoins: index into joinKindsFor
 }
 
 func newFinder(kind finderKind, title, placeholder string, items []finderItem) *finder {
@@ -173,6 +179,11 @@ func (f *finder) render(sw, sh int, loading bool, preview func(idx, w, h int) st
 		it := f.items[m.idx]
 		name := highlight(f.names[m.idx], m.matched, i == f.cursor, it.dim)
 		tag := it.tag
+		// Keep the name readable: long tags are truncated first.
+		avail := listW - 3
+		if nameW := ansi.StringWidth(f.names[m.idx]); nameW+2+ansi.StringWidth(tag) > avail {
+			tag = ansi.Truncate(tag, max(0, avail-min(nameW, avail*6/10)-2), "…")
+		}
 		tagW := ansi.StringWidth(tag)
 		nameW := listW - 3 - tagW - 1
 		if ansi.StringWidth(name) > nameW {

@@ -101,6 +101,35 @@ pretty-printed. Use `←`/`→` to step to the previous or next row.
 
 ![record](docs/record.png)
 
+### Foreign-key joins
+
+Press `ctrl+shift+p` (or `J`) on a table to see every table it's connected to
+by a foreign key. `→` means the current table references it, for example
+`orders.user_id = users.id`. `←` means it references the current table, for
+example `order_items.order_id = orders.id`. Pick one and dbex runs the join:
+
+```sql
+SELECT * FROM orders INNER JOIN users ON orders.user_id = users.id
+```
+
+![join](docs/join.png)
+
+- `tab` cycles the join type: INNER → LEFT → RIGHT → FULL OUTER (MySQL has
+  no FULL OUTER JOIN, so it's skipped there). `shift+tab` goes backwards.
+- The current table's columns keep their names. The joined table's columns
+  are prefixed (`users.email`), so every column is unique and the result can
+  be searched, filtered and sorted like any table.
+- Joins chain: press `J` again on the result to join a table connected to any
+  table already in it (orders → users → …). Joining a table twice (or a table
+  to itself, like `categories.parent_id`) gives it an alias such as
+  `categories_2`.
+- An active filter or search on the table is applied before joining, so you
+  join exactly the rows you were looking at. `esc` steps back out of a join,
+  and `e` opens the generated SQL in the editor.
+- In terminals without the kitty keyboard protocol, `ctrl+shift+p` arrives as
+  `ctrl+p`. Some terminals (VS Code, Windows Terminal) also use it for their
+  own command palette. `J` always works.
+
 ### SQL editor
 
 Press `ctrl+e` (or `:`) anywhere to open the SQL editor and write any
@@ -159,6 +188,7 @@ table list refreshes after DDL.
 | `H` / `L` (`shift+←` / `shift+→`) | move the current column left / right |
 | `V` | hide the current column |
 | `C` | column picker: fuzzy-find a column to jump to; `tab` shows / hides it |
+| `J` / `ctrl+shift+p` | join a table by foreign key (see below) |
 | `space` (`shift+space`) | pin / unpin the current row |
 | `enter` | show row details |
 | `y` / `Y` | copy the cell / the row as JSON (via OSC 52) |
@@ -216,8 +246,9 @@ to your config. If your terminal can't report them, use `alt+1` … `alt+9`.
   columns (`LIKE` on SQLite, `CAST(… AS CHAR) LIKE` on MySQL). Wildcards and
   quotes in the search term are escaped, so they match literally.
 - Leaving a view (`esc`) cancels any query it still has running.
-- Column metadata for every table is loaded once at startup in a single query.
-  It feeds the finder preview and editor completion.
+- Column metadata and foreign keys for every table are loaded once at startup
+  (one query each). They feed the finder preview, editor completion and the
+  join finder.
 - Copying uses the OSC 52 escape sequence. This works in most modern terminals
   (iTerm2, kitty, WezTerm, Alacritty, Windows Terminal, tmux with
   `set-clipboard on`) and also over SSH.
