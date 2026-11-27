@@ -148,7 +148,7 @@ func (a *App) restoreJump(j jump) tea.Cmd {
 	switch v := t.top().(type) {
 	case *tableView:
 		v.grid.cursor = clamp(j.row, 0, max(0, len(v.grid.rows)-1))
-		v.grid.col = clamp(j.col, 0, max(0, len(v.grid.cols)-1))
+		v.grid.col = clamp(j.col, 0, max(0, len(v.grid.vis)-1))
 		v.grid.scrollRows(h)
 		if v.discarded {
 			// It was left with esc, which may have cancelled its queries.

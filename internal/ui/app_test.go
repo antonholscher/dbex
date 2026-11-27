@@ -782,3 +782,135 @@ func TestStarSearchAndTabsVim(t *testing.T) {
 		t.Fatal("2gt goes to tab 2")
 	}
 }
+
+func TestColumnLayout(t *testing.T) {
+	a := newApp(t)
+	v := openTable(t, a, "orders") // id, status, total, payload
+	g := &v.grid
+
+	send(a, key("L"))
+	if g.col != 1 || g.dc() != 0 || g.cols[g.vis[0]] != "status" {
+		t.Fatalf("L moves the column right: vis=%v col=%d", g.vis, g.col)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(strings.Split(screen(a), "\n")[1]), "│ status") {
+		t.Fatalf("header should start with status:\n%s", strings.Split(screen(a), "\n")[1])
+	}
+	send(a, key("shift+left"))
+	if g.col != 0 || g.vis[0] != 0 {
+		t.Fatal("shift+left moves it back")
+	}
+	send(a, key("H"))
+	if g.vis[0] != 0 {
+		t.Fatal("H at the left edge does nothing")
+	}
+
+	// Sorting and the record view use the column under the cursor.
+	send(a, key("L"), key("L")) // id is now third: status, total, id
+	if g.cols[g.dc()] != "id" || g.col != 2 {
+		t.Fatalf("after two L: %v col %d", g.vis, g.col)
+	}
+	send(a, key("s"), key("s"))
+	if g.sortCol != "id" || !g.sortDesc || g.rows[0][0].Val != "1000" || g.cols[g.vis[2]] != "id" {
+		t.Fatalf("sort by moved column, layout kept on reload: sort=%s vis=%v", g.sortCol, g.vis)
+	}
+
+	// Hide a column; it's gone from the grid and listed in the status bar.
+	send(a, key("0"), key("V")) // hide status
+	if len(g.vis) != 3 || g.hidden[1] != true || !strings.Contains(screen(a), "1 hidden") {
+		t.Fatalf("V hides the column: vis=%v", g.vis)
+	}
+	if strings.Contains(strings.Split(screen(a), "\n")[1], "status") {
+		t.Fatal("hidden column still rendered")
+	}
+
+	// Layout carries over to a search on the same table.
+	send(a, key("/"))
+	typeText(a, "cancelled")
+	send(a, key("enter"))
+	s := topTable(t, a)
+	if len(s.grid.vis) != 3 || !s.grid.hidden[1] || s.grid.cols[s.grid.vis[1]] != "id" {
+		t.Fatalf("derived view layout: vis=%v hidden=%v", s.grid.vis, s.grid.hidden)
+	}
+	send(a, key("esc"))
+
+	// The column picker shows hidden columns and can show them again.
+	send(a, key("C"))
+	if a.finder == nil || a.finder.kind != finderColumns || !strings.Contains(screen(a), "hidden") {
+		t.Fatal("C opens the column picker")
+	}
+	typeText(a, "stat")
+	send(a, key("enter"))
+	if a.finder != nil || g.hidden[1] || g.cols[g.dc()] != "status" {
+		t.Fatalf("enter shows and jumps to the column: hidden=%v dc=%d", g.hidden, g.dc())
+	}
+	send(a, key("C"))
+	typeText(a, "payload")
+	send(a, key("tab"))
+	if !g.hidden[3] || a.finder == nil {
+		t.Fatal("tab hides from the picker and keeps it open")
+	}
+	send(a, key("tab"))
+	if g.hidden[3] {
+		t.Fatal("tab again shows it")
+	}
+	send(a, key("esc"))
+
+	// Can't hide the last column.
+	for i := 0; i < 5; i++ {
+		send(a, key("V"))
+	}
+	if len(g.vis) != 1 || !strings.Contains(screen(a), "last visible column") {
+		t.Fatalf("vis=%v", g.vis)
+	}
+}
+
+func TestPinRows(t *testing.T) {
+	a := newApp(t)
+	v := openTable(t, a, "orders")
+	g := &v.grid
+	_, h := a.bodySize()
+	bodyBefore := g.bodyHeight(h)
+
+	send(a, key("2"), key("j"), key("space")) // pin row 3
+	if len(g.pins) != 1 || g.pins[0][0].Val != "3" {
+		t.Fatalf("space pins the cursor row: %v", g.pins)
+	}
+	if g.bodyHeight(h) != bodyBefore-2 {
+		t.Fatal("the pinned band takes a row plus a divider")
+	}
+	send(a, key("shift+space")) // also works with shift
+	if len(g.pins) != 0 {
+		t.Fatal("pinning a pinned row unpins it")
+	}
+	send(a, key("shift+space"))
+	send(a, key("1"), key("0"), key("0"), key("j"))
+	sc := screen(a)
+	lines := strings.Split(sc, "\n")
+	if !strings.Contains(lines[3], "●") || !strings.Contains(lines[3], "3.5") {
+		t.Fatalf("pinned row should stay visible at the top while scrolled:\n%s", strings.Join(lines[:6], "\n"))
+	}
+	a.flash = ""
+	if !strings.Contains(screen(a), "1 pinned") {
+		t.Fatal("status shows the pin count")
+	}
+
+	// Pins survive sorting and carry over to a filtered view of the table.
+	send(a, key("s"), key("s"))
+	if len(g.pins) != 1 {
+		t.Fatal("pins survive a sort")
+	}
+	send(a, key("ctrl+g"))
+	typeText(a, "id > 900")
+	send(a, key("enter"))
+	f := topTable(t, a)
+	if len(f.grid.pins) != 1 || !strings.Contains(strings.Split(screen(a), "\n")[3], "●") {
+		t.Fatal("pins carry over to a WHERE view")
+	}
+	// A different table doesn't get them.
+	send(a, key("ctrl+p"))
+	typeText(a, "users")
+	send(a, key("enter"))
+	if len(topTable(t, a).grid.pins) != 0 {
+		t.Fatal("pins are per relation")
+	}
+}

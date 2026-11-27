@@ -20,6 +20,7 @@ var (
 	cRed       = lipgloss.Color("#ed8796")
 	cPeach     = lipgloss.Color("#f5a97f")
 	cTeal      = lipgloss.Color("#8bd5ca")
+	cPinRow    = lipgloss.Color("#3b2f4d")
 )
 
 var (
@@ -58,4 +59,6 @@ var (
 	sPromptMark = lipgloss.NewStyle().Foreground(cAccent2).Bold(true)
 	sTypeTag    = lipgloss.NewStyle().Foreground(cMuted)
 	sPK         = lipgloss.NewStyle().Foreground(cMatch)
+	sPinMark    = lipgloss.NewStyle().Foreground(cAccent2).Bold(true)
+	sPinRule    = lipgloss.NewStyle().Foreground(cAccent2)
 )

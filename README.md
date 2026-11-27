@@ -156,6 +156,10 @@ table list refreshes after DDL.
 | `ctrl+g` | filter with a `WHERE` clause |
 | `s` | sort by the current column (asc → desc → off) |
 | `w` | widen the current column to fit its content (toggle) |
+| `H` / `L` (`shift+←` / `shift+→`) | move the current column left / right |
+| `V` | hide the current column |
+| `C` | column picker: fuzzy-find a column to jump to; `tab` shows / hides it |
+| `space` (`shift+space`) | pin / unpin the current row |
 | `enter` | show row details |
 | `y` / `Y` | copy the cell / the row as JSON (via OSC 52) |
 | `e` | open the current query in the SQL editor |
@@ -173,6 +177,17 @@ you can return to it with `ctrl+i`. A new jump from the middle of the list
 drops the forward part (Neovim's `jumpoptions=stack`). Terminals without the
 kitty keyboard protocol send `ctrl+i` as `tab`, so `tab` jumps forward too, as
 in vim.
+
+**Columns and pinned rows.** `H`/`L` reorder columns and `V` hides one. The
+status bar shows how many are hidden. `C` lists every column (hidden ones
+dimmed): `enter` jumps to the selected one and shows it if it was hidden, and
+`tab` toggles its visibility. Pinned rows (`space`) stay in a band under the
+header while you scroll, marked `●`, and are tinted where they appear in the
+table. Pins are copies of the rows, so they survive sorting and refreshing.
+The column layout and pins carry over when you search or filter the same
+table (`/`, `*`, `ctrl+g`). In terminals without the kitty keyboard protocol,
+`shift+space` arrives as a plain `space`, which is why both pin. Paging is on
+`ctrl+f`/`ctrl+b`/`pgdn`/`pgup`.
 
 **Finder**: type to filter, `↑↓` (or `ctrl+j`/`ctrl+k`) to select, `enter` to
 open, `esc` to cancel.

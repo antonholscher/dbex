@@ -139,12 +139,39 @@ func (a *App) finderKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "enter":
-		t, ok := f.selected()
+		i, ok := f.selected()
 		if !ok {
 			return nil
 		}
 		a.finder = nil
-		return a.openTable(t)
+		switch f.kind {
+		case finderColumns:
+			v, c := f.target, f.colIdx[i]
+			v.grid.setHidden(c, false)
+			v.grid.col = v.grid.visPos(c)
+			w, _ := a.bodySize()
+			v.grid.scrollCols(w)
+			return nil
+		default:
+			if i >= len(a.tables) {
+				return nil
+			}
+			return a.openTable(a.tables[i])
+		}
+	case "tab":
+		if f.kind == finderColumns {
+			i, ok := f.selected()
+			if !ok {
+				return nil
+			}
+			g, c := &f.target.grid, f.colIdx[i]
+			if !g.setHidden(c, !g.hidden[c]) {
+				return a.setFlash("can't hide the last visible column", true)
+			}
+			items, _ := columnItems(f.target)
+			f.setItems(items, true)
+			return nil
+		}
 	}
 	cmd := f.update(msg)
 	return tea.Batch(cmd, a.previewCmd())
@@ -198,6 +225,11 @@ func (a *App) derive(src *tableView) *tableView {
 	}
 	v.grid.sortCol, v.grid.sortDesc = src.grid.sortCol, src.grid.sortDesc
 	v.grid.highlight = src.search
+	if len(src.grid.cols) > 0 {
+		// Same relation, same columns: keep the column layout and pins.
+		v.grid.layout = src.grid.exportLayout()
+		v.grid.copyPins(&src.grid)
+	}
 	return v
 }
 
@@ -283,8 +315,41 @@ func (a *App) tableKey(v *tableView, k string) tea.Cmd {
 		g.moveRow(half*cnt, h)
 	case "pgup", "ctrl+b":
 		g.moveRow(-page*cnt, h)
-	case "pgdown", "ctrl+f", "space":
+	case "pgdown", "ctrl+f":
 		g.moveRow(page*cnt, h)
+	case "H", "shift+h", "shift+left", "L", "shift+l", "shift+right":
+		// Move the current column left / right.
+		dir := 1
+		if k == "H" || k == "shift+h" || k == "shift+left" {
+			dir = -1
+		}
+		for i := 0; i < cnt && g.moveColumn(dir, w); i++ {
+		}
+		return nil
+	case "V", "shift+v":
+		if !g.hideColumn() {
+			return a.setFlash("can't hide the last visible column", true)
+		}
+		g.scrollCols(w)
+		return a.setFlash(fmt.Sprintf("column hidden — %d hidden, press C to show", len(g.cols)-len(g.vis)), false)
+	case "C", "shift+c":
+		if len(g.cols) == 0 {
+			return nil
+		}
+		a.openColumnPicker(v)
+		return nil
+	case "space", "shift+space":
+		// Pin / unpin the cursor row. Terminals without the kitty keyboard
+		// protocol send shift+space as a plain space, so both pin.
+		if len(g.rows) == 0 {
+			return nil
+		}
+		if g.togglePin() {
+			g.moveRow(0, h) // the pinned band takes room: keep the cursor visible
+			return a.setFlash(fmt.Sprintf("row pinned (%d)", len(g.pins)), false)
+		}
+		g.moveRow(0, h)
+		return a.setFlash("row unpinned", false)
 	case "gg", "home":
 		a.recordJump()
 		return a.goToRow(v, cnt)
@@ -364,7 +429,7 @@ func (a *App) tableKey(v *tableView, k string) tea.Cmd {
 		if !v.filterable() || len(g.cols) == 0 {
 			return nil
 		}
-		col := g.cols[g.col]
+		col := g.cols[g.dc()]
 		switch {
 		case g.sortCol != col:
 			g.sortCol, g.sortDesc = col, false
@@ -479,7 +544,7 @@ func (a *App) newRecordView(src *tableView, row int) *recordView {
 	}
 	return &recordView{
 		name: name, rowNum: row + 1, cols: src.grid.cols, types: src.grid.types,
-		row: src.grid.rows[row], cursor: src.grid.col, src: src, term: src.grid.highlight,
+		row: src.grid.rows[row], cursor: src.grid.dc(), src: src, term: src.grid.highlight,
 	}
 }
 
@@ -538,8 +603,7 @@ func (a *App) handlePaste(msg tea.PasteMsg) tea.Cmd {
 	var cmd tea.Cmd
 	switch {
 	case a.finder != nil:
-		a.finder.input, cmd = a.finder.input.Update(msg)
-		a.finder.refilter()
+		cmd = a.finder.update(msg)
 		return tea.Batch(cmd, a.previewCmd())
 	case a.prompt != nil:
 		a.prompt.input, cmd = a.prompt.input.Update(msg)

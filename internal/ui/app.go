@@ -3,6 +3,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -210,7 +211,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tablesMsg:
 		a.tables, a.tablesErr = msg.tables, msg.err
 		if a.finder != nil {
-			a.finder.setTables(a.conn, a.tables)
+			if a.finder.kind == finderTables {
+				a.finder.setItems(a.tableItems(), false)
+			}
 			return a, a.previewCmd()
 		}
 		return a, nil
@@ -422,17 +425,64 @@ func (a *App) openEditor(value string) {
 	a.editor = newEditor(value, a.sqlHist)
 }
 
+func (a *App) tableItems() []finderItem {
+	items := make([]finderItem, len(a.tables))
+	for i, t := range a.tables {
+		items[i] = finderItem{name: a.conn.DisplayName(t)}
+		if t.Type != "table" {
+			items[i].tag = t.Type
+		}
+	}
+	return items
+}
+
 func (a *App) openFinder(newTab bool) tea.Cmd {
-	a.finder = newFinder(a.conn, a.tables, newTab)
+	a.finder = newFinder(finderTables, "tables", "search tables…", a.tableItems())
+	a.finder.newTab = newTab
 	return a.previewCmd()
 }
 
+// columnItems lists v's columns in display order, hidden ones included.
+func columnItems(v *tableView) ([]finderItem, []int) {
+	g := &v.grid
+	items := make([]finderItem, len(g.order))
+	idx := make([]int, len(g.order))
+	for i, c := range g.order {
+		typ := ""
+		if c < len(g.types) {
+			typ = g.types[c]
+		}
+		items[i] = finderItem{name: g.cols[c], tag: typ}
+		if g.hidden[c] {
+			items[i].tag = strings.TrimSpace(typ + "  hidden")
+			items[i].dim = true
+		}
+		idx[i] = c
+	}
+	return items, idx
+}
+
+// openColumnPicker lists the columns of v to jump to, show or hide.
+func (a *App) openColumnPicker(v *tableView) {
+	items, idx := columnItems(v)
+	f := newFinder(finderColumns, "columns", "search columns…", items)
+	f.target, f.colIdx = v, idx
+	f.footer = keyHints("enter", "jump (and show)", "tab", "show / hide", "esc", "close")
+	// Start on the current column.
+	for i, m := range f.matches {
+		if idx[m.idx] == v.grid.dc() {
+			f.cursor = i
+		}
+	}
+	a.finder = f
+}
+
 func (a *App) previewCmd() tea.Cmd {
-	if a.finder == nil {
+	if a.finder == nil || a.finder.kind != finderTables {
 		return nil
 	}
-	if t, ok := a.finder.selected(); ok {
-		return a.loadColumns(t)
+	if i, ok := a.finder.selected(); ok && i < len(a.tables) {
+		return a.loadColumns(a.tables[i])
 	}
 	return nil
 }

@@ -37,7 +37,16 @@ func (a *App) render() string {
 
 	switch {
 	case a.finder != nil:
-		fb := a.finder.render(a.width, a.height, a.tables == nil, a.renderPreview)
+		var preview func(idx, w, h int) string
+		if a.finder.kind == finderTables {
+			preview = func(idx, w, h int) string {
+				if idx >= len(a.tables) {
+					return ""
+				}
+				return a.renderPreview(a.tables[idx], w, h)
+			}
+		}
+		fb := a.finder.render(a.width, a.height, a.finder.kind == finderTables && a.tables == nil, preview)
 		screen = overlayCenter(dim(screen), fb, a.width, a.height)
 	case a.editor != nil:
 		screen = overlayCenter(dim(screen), a.editor.render(a.width, a.height), a.width, a.height)
@@ -128,7 +137,13 @@ func (a *App) renderStatus(top view) string {
 			}
 			parts = append(parts,
 				fmt.Sprintf("row %s/%s", humanInt(int64(row)), total),
-				fmt.Sprintf("col %d/%d", g.col+1, len(g.cols)))
+				fmt.Sprintf("col %d/%d", g.col+1, len(g.vis)))
+			if n := len(g.cols) - len(g.vis); n > 0 {
+				parts = append(parts, fmt.Sprintf("%d hidden", n))
+			}
+			if n := len(g.pins); n > 0 {
+				parts = append(parts, fmt.Sprintf("%d pinned", n))
+			}
 		}
 		if v.loading || v.loadingMore {
 			parts = append(parts, "loading…")
@@ -173,6 +188,8 @@ func keyHints(pairs ...string) string {
 func (a *App) renderKeys(top view) string {
 	var s string
 	switch {
+	case a.finder != nil && a.finder.kind == finderColumns:
+		s = keyHints("↑↓", "select", "enter", "jump", "tab", "show / hide", "esc", "close")
 	case a.finder != nil:
 		s = keyHints("↑↓", "select", "enter", "open", "esc", "cancel")
 	case a.editor != nil:
@@ -271,6 +288,10 @@ func helpColumns() [][]helpSection {
 				{"enter", "show row details"},
 				{"y / Y", "copy cell / row as JSON"},
 				{"w", "widen / narrow column"},
+				{"H / L", "move column left / right (shift+←→)"},
+				{"V", "hide column"},
+				{"C", "columns: jump to, show / hide"},
+				{"space", "pin / unpin row (shift+space)"},
 				{"e", "edit query as SQL"},
 				{"r", "refresh"},
 			}},

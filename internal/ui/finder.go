@@ -7,41 +7,65 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/antonholscher/dbex/internal/db"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/sahilm/fuzzy"
 )
+
+type finderKind int
+
+const (
+	finderTables  finderKind = iota // ctrl+p: open a table
+	finderColumns                   // C: jump to / show / hide columns
+)
+
+// finderItem is one entry in a finder list.
+type finderItem struct {
+	name string // fuzzy-matched label
+	tag  string // muted tag shown on the right
+	dim  bool   // render the name muted (e.g. a hidden column)
+}
 
 type finderMatch struct {
 	idx     int
 	matched []int
 }
 
-// finder is the ctrl+p fuzzy table picker.
+// finder is a fuzzy picker shown as a centred box (fzf-style).
 type finder struct {
+	kind    finderKind
+	title   string
+	footer  string // key hints shown under the list
 	input   textinput.Model
+	items   []finderItem
 	names   []string
-	tables  []db.Table
 	matches []finderMatch
 	cursor  int
 	off     int
 	newTab  bool // opened together with a new tab: cancelling closes the tab
+
+	target *tableView // finderColumns: the view whose columns are listed
+	colIdx []int      // finderColumns: data column index of each item
 }
 
-func newFinder(c *db.Conn, tables []db.Table, newTab bool) *finder {
-	ti := newInput("search tables…")
-	f := &finder{input: ti, newTab: newTab}
-	f.setTables(c, tables)
+func newFinder(kind finderKind, title, placeholder string, items []finderItem) *finder {
+	f := &finder{kind: kind, title: title, input: newInput(placeholder)}
+	f.setItems(items, false)
 	return f
 }
 
-func (f *finder) setTables(c *db.Conn, tables []db.Table) {
-	f.tables = tables
-	f.names = make([]string, len(tables))
-	for i, t := range tables {
-		f.names[i] = c.DisplayName(t)
+// setItems replaces the list, keeping the query. With keepCursor the
+// selection stays on the same position (used when items change in place).
+func (f *finder) setItems(items []finderItem, keepCursor bool) {
+	cur, off := f.cursor, f.off
+	f.items = items
+	f.names = make([]string, len(items))
+	for i, it := range items {
+		f.names[i] = it.name
 	}
 	f.refilter()
+	if keepCursor && len(f.matches) > 0 {
+		f.cursor, f.off = clamp(cur, 0, len(f.matches)-1), off
+	}
 }
 
 func (f *finder) refilter() {
@@ -60,11 +84,12 @@ func (f *finder) refilter() {
 	f.off = 0
 }
 
-func (f *finder) selected() (db.Table, bool) {
+// selected returns the index (into items) of the highlighted entry.
+func (f *finder) selected() (int, bool) {
 	if f.cursor < len(f.matches) {
-		return f.tables[f.matches[f.cursor].idx], true
+		return f.matches[f.cursor].idx, true
 	}
-	return db.Table{}, false
+	return 0, false
 }
 
 func (f *finder) move(delta int) {
@@ -74,21 +99,23 @@ func (f *finder) move(delta int) {
 	f.cursor = clamp(f.cursor+delta, 0, len(f.matches)-1)
 }
 
-// update handles a key; it reports whether the key was consumed by the input.
-func (f *finder) update(msg tea.KeyPressMsg) tea.Cmd {
-	switch msg.String() {
-	case "up", "ctrl+k", "ctrl+p":
-		f.move(-1)
-		return nil
-	case "down", "ctrl+j", "ctrl+n":
-		f.move(1)
-		return nil
-	case "pgup":
-		f.move(-10)
-		return nil
-	case "pgdown":
-		f.move(10)
-		return nil
+// update handles navigation keys and passes the rest to the input.
+func (f *finder) update(msg tea.Msg) tea.Cmd {
+	if k, ok := msg.(tea.KeyPressMsg); ok {
+		switch k.String() {
+		case "up", "ctrl+k", "ctrl+p":
+			f.move(-1)
+			return nil
+		case "down", "ctrl+j", "ctrl+n":
+			f.move(1)
+			return nil
+		case "pgup":
+			f.move(-10)
+			return nil
+		case "pgdown":
+			f.move(10)
+			return nil
+		}
 	}
 	before := f.input.Value()
 	var cmd tea.Cmd
@@ -103,26 +130,31 @@ func (f *finder) boxSize(sw, sh int) (int, int) {
 	return max(20, min(110, sw-4)), max(7, min(26, sh-2))
 }
 
-// render draws the finder box. cols holds cached column info per table key.
-func (f *finder) render(sw, sh int, loading bool, preview func(db.Table, int, int) string) string {
+// render draws the finder box. preview, if not nil, renders the right-hand
+// pane for the selected item.
+func (f *finder) render(sw, sh int, loading bool, preview func(idx, w, h int) string) string {
 	w, h := f.boxSize(sw, sh)
 	innerW := w - 4 // border + padding
 	innerH := h - 2
 
 	listW := innerW
-	showPreview := innerW >= 70
+	showPreview := preview != nil && innerW >= 70
 	if showPreview {
 		listW = innerW * 9 / 20
 	}
 
 	// Header: prompt + counter.
-	counter := sMuted.Render(fmt.Sprintf("%d/%d", len(f.matches), len(f.tables)))
+	counter := sMuted.Render(fmt.Sprintf("%d/%d", len(f.matches), len(f.items)))
 	f.input.SetWidth(max(5, listW-4-ansi.StringWidth(counter)))
 	prompt := sPromptMark.Render("❯ ") + f.input.View()
 	header := prompt + strings.Repeat(" ", max(1, listW-ansi.StringWidth(prompt)-ansi.StringWidth(counter))) + counter
 	header = padBlock(header, listW, 1)
 
 	listH := innerH - 2
+	if f.footer != "" {
+		listH -= 2
+	}
+	listH = max(1, listH)
 	if f.cursor < f.off {
 		f.off = f.cursor
 	}
@@ -132,45 +164,47 @@ func (f *finder) render(sw, sh int, loading bool, preview func(db.Table, int, in
 
 	var rows []string
 	if loading {
-		rows = append(rows, sMuted.Render("  loading tables…"))
+		rows = append(rows, sMuted.Render("  loading…"))
 	} else if len(f.matches) == 0 {
 		rows = append(rows, sMuted.Render("  no matches"))
 	}
 	for i := f.off; i < len(f.matches) && i < f.off+listH; i++ {
 		m := f.matches[i]
-		t := f.tables[m.idx]
-		name := highlight(f.names[m.idx], m.matched, i == f.cursor)
-		typ := ""
-		if t.Type != "table" {
-			typ = t.Type
-		}
-		nameW := listW - 3 - len(typ) - 1
+		it := f.items[m.idx]
+		name := highlight(f.names[m.idx], m.matched, i == f.cursor, it.dim)
+		tag := it.tag
+		tagW := ansi.StringWidth(tag)
+		nameW := listW - 3 - tagW - 1
 		if ansi.StringWidth(name) > nameW {
-			name = ansi.Truncate(name, nameW, "…")
+			name = ansi.Truncate(name, max(1, nameW), "…")
 		}
-		gap := strings.Repeat(" ", max(1, listW-3-ansi.StringWidth(name)-len(typ)))
+		gap := strings.Repeat(" ", max(1, listW-3-ansi.StringWidth(name)-tagW))
 		var line string
 		if i == f.cursor {
-			line = sPointer.Render("▌ ") + sSelected.Render(" "+name+sSelected.Render(gap)+sTypeTag.Inherit(sSelected).Render(typ))
+			line = sPointer.Render("▌ ") + sSelected.Render(" "+name+sSelected.Render(gap)+sTypeTag.Inherit(sSelected).Render(tag))
 		} else {
-			line = "   " + name + gap + sTypeTag.Render(typ)
+			line = "   " + name + gap + sTypeTag.Render(tag)
 		}
 		rows = append(rows, line)
 	}
-	list := padBlock(header+"\n"+sRule.Render(strings.Repeat("─", listW))+"\n"+strings.Join(rows, "\n"), listW, innerH)
+	body := header + "\n" + sRule.Render(strings.Repeat("─", listW)) + "\n" + padBlock(strings.Join(rows, "\n"), listW, listH)
+	if f.footer != "" {
+		body += "\n" + sRule.Render(strings.Repeat("─", listW)) + "\n" + padBlock(ansi.Truncate(f.footer, listW, "…"), listW, 1)
+	}
+	list := padBlock(body, listW, innerH)
 
 	content := list
 	if showPreview {
 		pw := innerW - listW - 3
 		var pv string
-		if t, ok := f.selected(); ok {
-			pv = preview(t, pw, innerH)
+		if idx, ok := f.selected(); ok {
+			pv = preview(idx, pw, innerH)
 		}
 		divider := sRule.Render(strings.TrimRight(strings.Repeat(" │\n", innerH), "\n"))
 		content = lipgloss.JoinHorizontal(lipgloss.Top, list, divider+" ", padBlock(pv, pw, innerH))
 	}
-	title := sBrand.Render("tables")
-	box := sBox.Width(w - 2).Render(content)
+	title := sBrand.Render(f.title)
+	box := sBox.Width(w).Render(content) // Width includes border and padding
 	// Put the title into the top border.
 	lines := strings.Split(box, "\n")
 	if len(lines) > 0 {
@@ -181,10 +215,13 @@ func (f *finder) render(sw, sh int, loading bool, preview func(db.Table, int, in
 }
 
 // highlight renders name with the fuzzy-matched characters emphasised.
-func highlight(name string, matched []int, selected bool) string {
+func highlight(name string, matched []int, selected, dim bool) string {
 	base := sText
+	if dim {
+		base = sMuted
+	}
 	if selected {
-		base = sTitle.Background(cSurface2)
+		base = base.Bold(true).Background(cSurface2)
 	}
 	if len(matched) == 0 {
 		return base.Render(name)
