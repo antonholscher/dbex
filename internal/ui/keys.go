@@ -48,6 +48,19 @@ func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 
+	if k == "esc" && (a.count > 0 || a.pending != "") {
+		a.count, a.pending = 0, ""
+		return nil
+	}
+	consumed, seq := a.vimPrefix(k)
+	if consumed {
+		return nil
+	}
+	if seq != "" {
+		k = seq
+	}
+	defer func() { a.count = 0 }()
+
 	switch k {
 	case "ctrl+p":
 		return a.openFinder(false)
@@ -58,11 +71,19 @@ func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+w":
 		a.closeTab()
 		return nil
-	case "tab", "ctrl+right", "alt+right", "]":
+	case "gt", "]", "ctrl+right", "alt+right":
+		if n := a.takeCount(0); n > 0 && k == "gt" {
+			// Like vim: {count}gt goes to tab {count}.
+			if n <= len(a.tabs) {
+				a.active = n - 1
+			}
+			return nil
+		}
 		a.active = (a.active + 1) % len(a.tabs)
 		return nil
-	case "shift+tab", "ctrl+left", "alt+left", "[":
-		a.active = (a.active + len(a.tabs) - 1) % len(a.tabs)
+	case "gT", "[", "ctrl+left", "alt+left":
+		n := a.takeCount(1)
+		a.active = ((a.active-n)%len(a.tabs) + len(a.tabs)) % len(a.tabs)
 		return nil
 	case "ctrl+1", "ctrl+2", "ctrl+3", "ctrl+4", "ctrl+5", "ctrl+6", "ctrl+7", "ctrl+8", "ctrl+9",
 		"alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9":
@@ -71,6 +92,12 @@ func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 			a.active = n - 1
 		}
 		return nil
+	case "ctrl+o":
+		return a.jumpBack(a.takeCount(1))
+	case "ctrl+i", "tab":
+		// Terminals without the kitty keyboard protocol send ctrl+i as tab,
+		// so (as in vim) both jump forward.
+		return a.jumpForward(a.takeCount(1))
 	case "q":
 		a.confirmQuit = true
 		return nil
@@ -95,9 +122,9 @@ func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 
 	switch v := a.cur().top().(type) {
 	case *tableView:
-		return a.tableKey(v, msg)
+		return a.tableKey(v, k)
 	case *recordView:
-		return a.recordKey(v, msg)
+		return a.recordKey(v, k)
 	}
 	return nil
 }
@@ -142,11 +169,7 @@ func (a *App) promptKey(msg tea.KeyPressMsg) tea.Cmd {
 			if val == "" || val == src.search {
 				return nil
 			}
-			v := a.derive(src)
-			v.search, v.searchCols, v.grid.highlight = val, src.grid.cols, val
-			v.origin = &promptOrigin{kind: promptSearch, text: val}
-			a.push(v)
-			return a.loadPage(v, 0)
+			return a.searchFor(src, val)
 		}
 		a.whereHist = addHistory(a.whereHist, val)
 		if val == strings.TrimSpace(src.where) {
@@ -236,31 +259,57 @@ func (a *App) maybeLoadMore(v *tableView) tea.Cmd {
 	return nil
 }
 
-func (a *App) tableKey(v *tableView, msg tea.KeyPressMsg) tea.Cmd {
+func (a *App) tableKey(v *tableView, k string) tea.Cmd {
 	w, h := a.bodySize()
 	g := &v.grid
-	page := max(1, g.bodyHeight(h)-1)
-	switch msg.String() {
+	n := a.takeCount(0) // 0: no count given
+	cnt := max(1, n)
+	bh := g.bodyHeight(h)
+	half, page := max(1, bh/2), max(1, bh-1)
+	v.gotoRow = 0 // any key cancels a pending "{count}G"
+
+	switch k {
 	case "up", "k":
-		g.moveRow(-1, h)
+		g.moveRow(-cnt, h)
 	case "down", "j":
-		g.moveRow(1, h)
+		g.moveRow(cnt, h)
 	case "left", "h":
-		g.moveCol(-1, w)
+		g.moveCol(-cnt, w)
 	case "right", "l":
-		g.moveCol(1, w)
-	case "pgup", "ctrl+u", "ctrl+b":
-		g.moveRow(-page, h)
-	case "pgdown", "ctrl+d", "ctrl+f", "space":
-		g.moveRow(page, h)
-	case "home", "g":
-		g.moveRow(-len(g.rows), h)
-	case "end", "G":
+		g.moveCol(cnt, w)
+	case "ctrl+u":
+		g.moveRow(-half*cnt, h)
+	case "ctrl+d":
+		g.moveRow(half*cnt, h)
+	case "pgup", "ctrl+b":
+		g.moveRow(-page*cnt, h)
+	case "pgdown", "ctrl+f", "space":
+		g.moveRow(page*cnt, h)
+	case "gg", "home":
+		a.recordJump()
+		return a.goToRow(v, cnt)
+	case "G", "end":
+		a.recordJump()
+		if n > 0 {
+			return a.goToRow(v, n)
+		}
 		g.moveRow(len(g.rows), h)
 	case "0", "^":
 		g.moveCol(-len(g.cols), w)
 	case "$":
 		g.moveCol(len(g.cols), w)
+	case "|":
+		g.moveCol(-len(g.cols), w)
+		g.moveCol(cnt-1, w)
+	case "zz":
+		g.rowOff = clamp(g.cursor-bh/2, 0, max(0, len(g.rows)-1))
+		return nil
+	case "zt":
+		g.rowOff = g.cursor
+		return nil
+	case "zb":
+		g.rowOff = max(0, g.cursor-bh+1)
+		return nil
 	case "ctrl+g":
 		if !v.filterable() {
 			return a.setFlash("this statement cannot be filtered", false)
@@ -273,17 +322,33 @@ func (a *App) tableKey(v *tableView, msg tea.KeyPressMsg) tea.Cmd {
 		}
 		a.openPrompt(promptSearch, v, v.search)
 		return nil
+	case "*":
+		// Like vim's *: search for the value under the cursor.
+		c, ok := g.current()
+		switch {
+		case !ok || c.Null || c.Val == "":
+			return a.setFlash("nothing to search for", false)
+		case !v.filterable():
+			return a.setFlash("this result cannot be searched", false)
+		}
+		return a.searchFor(v, c.Val)
 	case "n", "N":
 		dir := 1
-		if msg.String() == "N" {
+		if k == "N" {
 			dir = -1
 		}
-		found, wrapped := g.findMatch(dir)
+		if g.highlight == "" {
+			return a.setFlash("no search — press / to search", false)
+		}
+		a.recordJump()
+		var found, wrapped bool
+		for i := 0; i < cnt; i++ {
+			f, wr := g.findMatch(dir)
+			found, wrapped = found || f, wrapped || wr
+		}
 		g.scrollRows(h)
 		g.scrollCols(w)
 		switch {
-		case g.highlight == "":
-			return a.setFlash("no search — press / to search", false)
 		case !found:
 			return a.setFlash("no matches in the loaded rows", true)
 		case wrapped:
@@ -323,7 +388,7 @@ func (a *App) tableKey(v *tableView, msg tea.KeyPressMsg) tea.Cmd {
 	case "w":
 		g.toggleWide()
 	case "e":
-		// Open the current query in the SQL prompt for editing.
+		// Open the current query in the SQL editor.
 		q := v.displayQuery(a.conn)
 		if v.search != "" {
 			q = v.execQuery(a.conn)
@@ -332,6 +397,32 @@ func (a *App) tableKey(v *tableView, msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	return a.maybeLoadMore(v)
+}
+
+// goToRow moves to the 1-based row n, paging in more rows if needed.
+func (a *App) goToRow(v *tableView, n int) tea.Cmd {
+	_, h := a.bodySize()
+	g := &v.grid
+	if n <= len(g.rows) || !v.hasMore {
+		g.cursor = clamp(n-1, 0, max(0, len(g.rows)-1))
+		g.scrollRows(h)
+		return a.maybeLoadMore(v)
+	}
+	v.gotoRow = n
+	if v.loadingMore {
+		return nil // handlePage continues towards gotoRow
+	}
+	v.loadingMore = true
+	return a.loadPage(v, len(g.rows))
+}
+
+// searchFor opens a quick-search view on top of src.
+func (a *App) searchFor(src *tableView, term string) tea.Cmd {
+	v := a.derive(src)
+	v.search, v.searchCols, v.grid.highlight = term, src.grid.cols, term
+	v.origin = &promptOrigin{kind: promptSearch, text: term}
+	a.push(v)
+	return a.loadPage(v, 0)
 }
 
 func (a *App) reload(v *tableView) tea.Cmd {
@@ -392,35 +483,45 @@ func (a *App) newRecordView(src *tableView, row int) *recordView {
 	}
 }
 
-func (a *App) recordKey(r *recordView, msg tea.KeyPressMsg) tea.Cmd {
+func (a *App) recordKey(r *recordView, k string) tea.Cmd {
 	w, h := a.bodySize()
-	switch msg.String() {
+	n := a.takeCount(0)
+	cnt := max(1, n)
+	switch k {
 	case "up", "k":
-		r.move(-1, w, h)
+		r.move(-cnt, w, h)
 	case "down", "j":
-		r.move(1, w, h)
-	case "pgup", "ctrl+u":
-		r.move(-10, w, h)
-	case "pgdown", "ctrl+d", "space":
-		r.move(10, w, h)
-	case "home", "g":
+		r.move(cnt, w, h)
+	case "pgup", "ctrl+u", "ctrl+b":
+		r.move(-max(1, h/2)*cnt, w, h)
+	case "pgdown", "ctrl+d", "ctrl+f", "space":
+		r.move(max(1, h/2)*cnt, w, h)
+	case "gg", "home":
+		a.recordJump()
 		r.move(-len(r.cols), w, h)
-	case "end", "G":
-		r.move(len(r.cols), w, h)
+		r.move(cnt-1, w, h)
+	case "G", "end":
+		a.recordJump()
+		if n > 0 {
+			r.move(-len(r.cols), w, h)
+			r.move(n-1, w, h)
+		} else {
+			r.move(len(r.cols), w, h)
+		}
 	case "left", "h", "right", "l":
 		// Previous / next row of the underlying result.
-		delta := 1
-		if s := msg.String(); s == "left" || s == "h" {
-			delta = -1
+		delta := cnt
+		if k == "left" || k == "h" {
+			delta = -cnt
 		}
 		src := r.src
-		n := r.rowNum - 1 + delta
-		if n < 0 || n >= len(src.grid.rows) {
+		next := clamp(r.rowNum-1+delta, 0, max(0, len(src.grid.rows)-1))
+		if next == r.rowNum-1 {
 			return nil
 		}
-		src.grid.cursor = n
-		r.rowNum = n + 1
-		r.row = src.grid.rows[n]
+		src.grid.cursor = next
+		r.rowNum = next + 1
+		r.row = src.grid.rows[next]
 		return a.maybeLoadMore(src)
 	case "y":
 		if r.cursor < len(r.row) {

@@ -35,7 +35,9 @@ type tableView struct {
 
 	grid grid
 
-	gen         int // bumped on reload; stale async results are dropped
+	gen         int  // bumped on reload; stale async results are dropped
+	discarded   bool // left with esc; queries may have been cancelled
+	gotoRow     int  // 1-based row a "{count}G" is still paging towards
 	cancel      context.CancelFunc
 	loading     bool
 	loadingMore bool

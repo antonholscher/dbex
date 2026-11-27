@@ -283,7 +283,7 @@ func TestTabs(t *testing.T) {
 	if !strings.Contains(s, "1 orders") || !strings.Contains(s, "2 users") {
 		t.Fatalf("tab bar wrong:\n%s", strings.Split(s, "\n")[0])
 	}
-	send(a, key("tab"))
+	send(a, key("g"), key("t"))
 	if a.active != 0 || topTable(t, a).name != "orders" {
 		t.Fatal("tab should switch to the first tab")
 	}
@@ -330,7 +330,7 @@ func TestSortPagingAndRecord(t *testing.T) {
 		t.Fatalf("last row = %v", v.grid.rows[999])
 	}
 
-	send(a, key("g"), key("l"), key("l"), key("l"), key("enter"))
+	send(a, key("g"), key("g"), key("l"), key("l"), key("l"), key("enter"))
 	r, ok := top(a).(*recordView)
 	if !ok {
 		t.Fatalf("enter should open the record view, got %T", top(a))
@@ -624,5 +624,161 @@ func TestRowJSONAndWide(t *testing.T) {
 	send(a, key("w"))
 	if v.grid.colWidth(3, 120) != before {
 		t.Fatal("w again should restore the width")
+	}
+}
+
+func TestVimMovement(t *testing.T) {
+	a := newApp(t)
+	v := openTable(t, a, "orders")
+	g := &v.grid
+	_, h := a.bodySize()
+	half := g.bodyHeight(h) / 2
+
+	send(a, key("5"), key("j"))
+	if g.cursor != 5 {
+		t.Fatalf("5j: cursor %d", g.cursor)
+	}
+	send(a, key("1"), key("2"))
+	if !strings.Contains(screen(a), "12") || a.count != 12 {
+		t.Fatal("a pending count should show in the status bar")
+	}
+	send(a, key("esc"))
+	if a.count != 0 || top(a) != v {
+		t.Fatal("esc clears a pending count without going back")
+	}
+	send(a, key("ctrl+d"))
+	if g.cursor != 5+half {
+		t.Fatalf("ctrl+d moves half a page: %d", g.cursor)
+	}
+	send(a, key("ctrl+u"))
+	if g.cursor != 5 {
+		t.Fatalf("ctrl+u: %d", g.cursor)
+	}
+	send(a, key("3"), key("l"))
+	if g.col != 3 {
+		t.Fatalf("3l: col %d", g.col)
+	}
+	send(a, key("2"), key("|"))
+	if g.col != 1 {
+		t.Fatalf("2|: col %d", g.col)
+	}
+	send(a, key("0"))
+	if g.col != 0 {
+		t.Fatal("0 goes to the first column when no count is pending")
+	}
+	send(a, key("1"), key("0"), key("j"))
+	if g.cursor != 15 {
+		t.Fatalf("10j (0 extends a count): %d", g.cursor)
+	}
+	send(a, key("z"), key("t"))
+	if g.rowOff != 15 {
+		t.Fatalf("zt: rowOff %d", g.rowOff)
+	}
+	send(a, key("z"), key("z"))
+	if g.rowOff != 15-g.bodyHeight(h)/2 {
+		t.Fatalf("zz: rowOff %d", g.rowOff)
+	}
+
+	// {n}G beyond the loaded rows pages in more rows until it gets there.
+	send(a, key("7"), key("5"), key("0"), key("G"))
+	if g.cursor != 749 || len(g.rows) < 750 || g.rows[749][0].Val != "750" {
+		t.Fatalf("750G: cursor %d, %d rows loaded", g.cursor, len(g.rows))
+	}
+	send(a, key("g"), key("g"))
+	if g.cursor != 0 {
+		t.Fatal("gg goes to the first row")
+	}
+	send(a, key("4"), key("2"), key("g"), key("g"))
+	if g.cursor != 41 {
+		t.Fatalf("42gg: %d", g.cursor)
+	}
+}
+
+func TestJumpList(t *testing.T) {
+	a := newApp(t)
+	orders := openTable(t, a, "orders")
+	send(a, key("1"), key("0"), key("0"), key("G")) // jump within orders
+	send(a, key("ctrl+p"))
+	typeText(a, "users")
+	send(a, key("enter")) // jump to another view
+	users := topTable(t, a)
+	send(a, key("j"))
+
+	send(a, key("ctrl+o"))
+	if top(a) != orders || orders.grid.cursor != 99 {
+		t.Fatalf("ctrl+o should return to orders row 100, got %T cursor %d", top(a), orders.grid.cursor)
+	}
+	send(a, key("ctrl+o"))
+	if top(a) != orders || orders.grid.cursor != 0 {
+		t.Fatalf("second ctrl+o: before the 100G jump, cursor %d", orders.grid.cursor)
+	}
+	send(a, key("ctrl+o"))
+	if _, ok := top(a).(*welcomeView); !ok {
+		t.Fatalf("third ctrl+o: the tab's start, got %T", top(a))
+	}
+	// ctrl+i (and tab, which terminals often send for it) go forward again.
+	send(a, key("ctrl+i"))
+	if top(a) != orders || orders.grid.cursor != 0 {
+		t.Fatal("ctrl+i forward to orders row 1")
+	}
+	send(a, key("tab"), key("tab"))
+	if top(a) != users || users.grid.cursor != 1 {
+		t.Fatalf("tab tab forward to users where we left it: %T cursor %d", top(a), users.grid.cursor)
+	}
+	send(a, key("tab"))
+	if !strings.Contains(screen(a), "newest jump") {
+		t.Fatal("no further forward jumps")
+	}
+
+	// A new jump from the middle of the list drops the forward entries.
+	send(a, key("ctrl+o"), key("ctrl+o"))
+	send(a, key("G"))
+	send(a, key("ctrl+i"))
+	if top(a) != orders {
+		t.Fatal("forward history was replaced by the new jump")
+	}
+
+	// esc still discards; ctrl+o from there continues backwards.
+	send(a, key("enter"))
+	if _, ok := top(a).(*recordView); !ok {
+		t.Fatal("enter opens the record view")
+	}
+	send(a, key("esc"))
+	if top(a) != orders {
+		t.Fatal("esc pops the record view")
+	}
+}
+
+func TestStarSearchAndTabsVim(t *testing.T) {
+	a := newApp(t)
+	v := openTable(t, a, "orders")
+	send(a, key("l")) // status column, row 1: "shipped"
+	send(a, key("*"))
+	s := topTable(t, a)
+	if s == v || s.search != "shipped" || s.total != 334 {
+		t.Fatalf("* should search for the cell value: %q total %d", s.search, s.total)
+	}
+	send(a, key("3"), key("n"))
+	if s.grid.cursor != 2 {
+		t.Fatalf("3n: row %d", s.grid.cursor)
+	}
+
+	send(a, key("ctrl+t"))
+	typeText(a, "users")
+	send(a, key("enter"))
+	send(a, key("ctrl+t"))
+	typeText(a, "order_items")
+	send(a, key("enter"))
+	send(a, key("g"), key("t"))
+	if a.active != 0 {
+		t.Fatal("gt wraps to the first tab")
+	}
+	send(a, key("g"), key("T"))
+	if a.active != 2 {
+		t.Fatal("gT wraps to the last tab")
+	}
+	send(a, key("2"), key("g"), key("t"))
+	if a.active != 1 {
+		t.Fatal("2gt goes to tab 2")
 	}
 }

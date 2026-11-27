@@ -11,7 +11,12 @@ import (
 
 const pageSize = 200
 
-type tab struct{ stack []view }
+type tab struct {
+	stack []view
+
+	jumps   []jump // jump list (ctrl+o / ctrl+i)
+	jumpIdx int    // position in jumps; len(jumps) when not browsing
+}
 
 func (t *tab) top() view { return t.stack[len(t.stack)-1] }
 
@@ -35,6 +40,9 @@ type App struct {
 	editor      *editor
 	help        bool
 	confirmQuit bool
+
+	count   int    // vim count prefix being typed, e.g. 12 in "12j"
+	pending string // first key of a two-key command ("g", "z")
 
 	width, height int
 
@@ -295,7 +303,24 @@ func (a *App) handlePage(msg pageMsg) tea.Cmd {
 	if v.grid.cursor >= len(v.grid.rows) {
 		v.grid.cursor = max(0, len(v.grid.rows)-1)
 	}
-	if msg.offset == 0 {
+	if v.gotoRow > 0 {
+		// A "{count}G" beyond the loaded rows: keep paging until we get there.
+		if len(v.grid.rows) >= v.gotoRow || !v.hasMore {
+			v.grid.cursor = clamp(v.gotoRow-1, 0, max(0, len(v.grid.rows)-1))
+			v.gotoRow = 0
+			_, h := a.bodySize()
+			v.grid.scrollRows(h)
+		} else {
+			v.loadingMore = true
+			return tea.Batch(a.loadPage(v, len(v.grid.rows)), a.countIfNeeded(v, msg.offset))
+		}
+	}
+	return a.countIfNeeded(v, msg.offset)
+}
+
+// countIfNeeded starts the total row count after the first page arrives.
+func (a *App) countIfNeeded(v *tableView, offset int) tea.Cmd {
+	if offset == 0 {
 		if v.noColumns && !v.hasTable {
 			// DDL/DML may have changed the schema.
 			return a.loadTables()
@@ -321,6 +346,7 @@ func (a *App) isTop(v view) bool {
 }
 
 func (a *App) push(v view) {
+	a.recordJump()
 	t := a.cur()
 	t.stack = append(t.stack, v)
 }
@@ -336,6 +362,7 @@ func (a *App) pop() {
 // discard stops any in-flight work for a view that is being thrown away.
 func discard(v view) {
 	if tv, ok := v.(*tableView); ok {
+		tv.discarded = true
 		tv.gen++
 		if tv.cancel != nil {
 			tv.cancel()

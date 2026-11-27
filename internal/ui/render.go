@@ -142,6 +142,9 @@ func (a *App) renderStatus(top view) string {
 	default:
 		left = sMuted.Render("")
 	}
+	if sc := a.showCmd(); sc != "" {
+		right = sMatch.Render(sc) + "  " + right
+	}
 	if a.flash != "" {
 		st := sOK
 		if a.flashErr {
@@ -230,49 +233,72 @@ func (a *App) renderPreview(t db.Table, w, h int) string {
 	return b.String()
 }
 
+type helpSection struct {
+	title string
+	keys  [][2]string
+}
+
+// helpColumns is the content of the ? overlay, as columns of sections.
+func helpColumns() [][]helpSection {
+	return [][]helpSection{
+		{
+			{"Global", [][2]string{
+				{"ctrl+p", "fuzzy-find a table"},
+				{"ctrl+t / ctrl+w", "new tab / close tab"},
+				{"gt / gT", "next / previous tab ({n}gt: tab n)"},
+				{"ctrl+1…9", "jump to tab (alt+1…9 also works)"},
+				{"ctrl+o / ctrl+i", "jump back / forward (tab = ctrl+i)"},
+				{"ctrl+e / :", "SQL editor (joins, anything)"},
+				{"esc", "go back one step"},
+				{"q", "quit (asks first)"},
+			}},
+			{"Movement (take a count: 5j, 20G)", [][2]string{
+				{"hjkl / arrows", "move"},
+				{"ctrl+d / ctrl+u", "half page down / up"},
+				{"ctrl+f / ctrl+b", "page down / up"},
+				{"gg / G", "first / last row ({n}G: row n)"},
+				{"0 / $ / {n}|", "first / last / nth column"},
+				{"zz / zt / zb", "scroll row to middle / top / bottom"},
+			}},
+		},
+		{
+			{"Table", [][2]string{
+				{"/", "quick search in every column"},
+				{"*", "search for the value under the cursor"},
+				{"n / N", "next / previous match"},
+				{"ctrl+g", "filter with a WHERE clause"},
+				{"s", "sort by column (asc → desc → off)"},
+				{"enter", "show row details"},
+				{"y / Y", "copy cell / row as JSON"},
+				{"w", "widen / narrow column"},
+				{"e", "edit query as SQL"},
+				{"r", "refresh"},
+			}},
+		},
+	}
+}
+
 func renderHelp() string {
-	sections := []struct {
-		title string
-		keys  [][2]string
-	}{
-		{"Global", [][2]string{
-			{"ctrl+p", "fuzzy-find a table"},
-			{"ctrl+t", "new tab"},
-			{"ctrl+w", "close tab"},
-			{"tab / shift+tab", "next / previous tab"},
-			{"ctrl+1…9", "jump to tab (alt+1…9 also works)"},
-			{"ctrl+e / :", "SQL editor (joins, anything)"},
-			{"esc", "go back one step"},
-			{"q", "quit (asks first)"},
-		}},
-		{"Table", [][2]string{
-			{"↑↓←→ / hjkl", "move"},
-			{"pgup / pgdn", "page up / down"},
-			{"g / G", "first / last row"},
-			{"0 / $", "first / last column"},
-			{"/", "quick search in every column"},
-			{"n / N", "next / previous match"},
-			{"ctrl+g", "filter with a WHERE clause"},
-			{"s", "sort by column (asc → desc → off)"},
-			{"enter", "show row details"},
-			{"y / Y", "copy cell / row as JSON"},
-			{"w", "widen / narrow column"},
-			{"e", "edit query as SQL"},
-			{"r", "refresh"},
-		}},
-	}
-	var b strings.Builder
-	for i, s := range sections {
-		if i > 0 {
-			b.WriteString("\n")
+	var cols []string
+	for ci, col := range helpColumns() {
+		var b strings.Builder
+		for i, s := range col {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(sTitle.Render(s.title) + "\n")
+			for _, k := range s.keys {
+				b.WriteString(sHelpKey.Render(fmt.Sprintf("  %-18s", k[0])) + sHelpDesc.Render(k[1]) + "\n")
+			}
 		}
-		b.WriteString(sTitle.Render(s.title) + "\n")
-		for _, k := range s.keys {
-			b.WriteString(sHelpKey.Render(fmt.Sprintf("  %-16s", k[0])) + sHelpDesc.Render(k[1]) + "\n")
+		block := strings.TrimRight(b.String(), "\n")
+		if ci > 0 {
+			block = lipgloss.NewStyle().PaddingLeft(4).Render(block)
 		}
+		cols = append(cols, block)
 	}
-	b.WriteString("\n" + sMuted.Render("press esc to close"))
-	return sBox.Padding(1, 2).Render(b.String())
+	body := lipgloss.JoinHorizontal(lipgloss.Top, cols...)
+	return sBox.Padding(1, 2).Render(body + "\n\n" + sMuted.Render("press esc to close"))
 }
 
 // dim strips colours from s and renders it muted, for modal backgrounds.

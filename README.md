@@ -132,8 +132,9 @@ table list refreshes after DDL.
 | --- | --- |
 | `ctrl+p` | fuzzy-find a table |
 | `ctrl+t` / `ctrl+w` | new tab / close tab |
-| `tab` / `shift+tab` (or `]` / `[`) | next / previous tab |
+| `gt` / `gT` (or `]` / `[`) | next / previous tab · `{n}gt` goes to tab n |
 | `ctrl+1` … `ctrl+9` | jump to tab (`alt+1` … `alt+9` also works, see below) |
+| `ctrl+o` / `ctrl+i` | jump back / forward in the tab's jump list (`tab` = `ctrl+i`) |
 | `ctrl+e` / `:` | SQL editor |
 | `esc` | back one step |
 | `?` | help |
@@ -144,10 +145,13 @@ table list refreshes after DDL.
 | Key | Action |
 | --- | --- |
 | `↑↓←→` / `hjkl` | move between cells |
-| `pgup` / `pgdn` (`ctrl+u` / `ctrl+d`) | page up / down |
-| `g` / `G` | first / last row |
-| `0` / `$` | first / last column |
+| `ctrl+d` / `ctrl+u` | half a page down / up |
+| `ctrl+f` / `ctrl+b` (`pgdn` / `pgup`) | a page down / up |
+| `gg` / `G` | first / last row · `{n}G` (or `{n}gg`) goes to row n |
+| `0` / `$` / `{n}\|` | first / last / nth column |
+| `zz` / `zt` / `zb` | scroll so the cursor row is in the middle / top / bottom |
 | `/` | quick search in every column |
+| `*` | quick search for the value under the cursor |
 | `n` / `N` | next / previous match |
 | `ctrl+g` | filter with a `WHERE` clause |
 | `s` | sort by the current column (asc → desc → off) |
@@ -156,6 +160,19 @@ table list refreshes after DDL.
 | `y` / `Y` | copy the cell / the row as JSON (via OSC 52) |
 | `e` | open the current query in the SQL editor |
 | `r` | refresh |
+
+Movement keys take a vim-style count: `5j`, `3l`, `2ctrl+d`, `750G`. The count
+you're typing is shown in the status bar, and `esc` cancels it. `{n}G` past the
+loaded rows keeps fetching pages until it gets there.
+
+**Jump list.** Each tab keeps a jump list, like vim's. It records a position
+whenever you open a new view (table, search, filter, row, SQL result) and on
+big moves (`gg`, `G`, `n`/`N`). `ctrl+o` goes back through it and `ctrl+i`
+goes forward. Unlike `esc`, `ctrl+o` doesn't throw away the view you leave, so
+you can return to it with `ctrl+i`. A new jump from the middle of the list
+drops the forward part (Neovim's `jumpoptions=stack`). Terminals without the
+kitty keyboard protocol send `ctrl+i` as `tab`, so `tab` jumps forward too, as
+in vim.
 
 **Finder**: type to filter, `↑↓` (or `ctrl+j`/`ctrl+k`) to select, `enter` to
 open, `esc` to cancel.
